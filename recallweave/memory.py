@@ -110,7 +110,7 @@ def _apply(store, db, project, chat, turn, question, item):
     same = [row for row in current if _fold(row["subject"]) == _fold(subject)]
     status, version = "suggested", None
     explicit = _expressly_asserted(question, evidence, subject, value)
-    private = private or explicitly_private(question)
+    private = private or explicitly_private(evidence)
     correction_prefix = re.search(r"\b(?:correction|correcao|corrigindo)\s*:\s*$",
                                   _fold(question[:question.index(evidence)]))
     corrective = bool(_CORRECTION.search(_fold(evidence)) or correction_prefix)

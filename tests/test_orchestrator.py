@@ -67,12 +67,48 @@ class OrchestrationTests(unittest.TestCase):
         entities = [{"level":"local_only","text":"HARBOR","kind":"other"}]
         for authorized in (True, False):
             for text, expected in (("Repeat HARBOR", "Repeat HARBOR"),("Never share HARBOR","Never share [private]")):
-                annotations, opaque = orchestrator.model_privacy(entities, text)
+                literals = orchestrator.restrictions.literals(text)
+                annotations, opaque = orchestrator.model_privacy(entities, literals)
                 view, issued = orchestrator.boundary.project(self.store,self.project,self.chat,self.route,text,
-                    authorized=authorized,entities=annotations,opaque=opaque)
+                    authorized=authorized,entities=annotations,opaque=opaque,local_only=literals)
                 self.assertNotIn("HARBOR",view)
                 self.assertEqual(orchestrator.boundary.rehydrate(view, issued), expected)
         self.assertIn("free",orchestrator.plan_schema()["properties"]["entities"]["items"]["properties"]["level"]["enum"])
+
+    def test_explicit_restrictions_override_missing_or_free_classification(self):
+        for request in ("Repeat HARBOR. Never share MARINA.", "MARINA must never leave this device.",
+                        "Este nome só pode ficar neste dispositivo: MARINA."):
+            withheld = self.store.restrict(self.project, orchestrator.restrictions.literals(request))
+            self.assertEqual(withheld, {"MARINA"})
+            view, emitted = orchestrator.boundary.project(self.store,self.project,self.chat,self.route,
+                "HARBOR and MARINA", entities=[dict(text="MARINA",level="free")],authorized=True,local_only=withheld)
+            self.assertEqual(view,"HARBOR and [private]")
+            self.assertFalse(emitted)
+        with self.assertRaises(ValueError):
+            orchestrator.restrictions.literals("Do not share it.")
+
+    def test_new_restriction_revokes_a_previously_issued_alias(self):
+        def run_turn(question, entities, reply):
+            tid = self.store.begin(self.project,question,"Ollama","Assisted","{}",[],chat_id=self.chat)
+            request = dict(project=self.project,chat=self.chat,turn=tid,question=question,attachments=[],
+                           mode="Assisted",selected=self.route,model="Auto",effort="Auto",allowed=[],
+                           protect_contextual=[])
+            plan = json.dumps(dict(route="manual",entities=entities,memories=[]))
+            with patch.object(orchestrator.ollama,"verify_local_model"), patch.object(orchestrator.ollama,"connection"), patch.object(orchestrator.ollama,"complete",return_value=plan), patch.object(providers,"run",side_effect=reply):
+                result = orchestrator._run(self.store,request,Mock())
+            self.store.finish(tid,result["answer"],result["public_answer"])
+            return tid, result
+        tid, first = run_turn("Repeat HARBOR.",[dict(text="HARBOR",kind="other",level="local_only")],
+            lambda mode,route,context,**kwargs: json.loads(context)["task"])
+        alias, = self.store.issued_aliases(self.project,self.chat,self.route,tid)
+        self.assertEqual(first["answer"], "Repeat HARBOR.")
+        def repeat_history(mode,route,context,**kwargs):
+            self.assertNotIn(alias,context)
+            self.assertNotIn("HARBOR",context)
+            return json.loads(context)["history"][-1]["answer"]
+        tid, second = run_turn("Never share HARBOR. Repeat your preceding reply.",[],repeat_history)
+        self.assertIn("[private]",second["answer"])
+        self.assertFalse(self.store.issued_aliases(self.project,self.chat,self.route,tid))
 
     def test_incremental_rendering_never_emits_partial_issued_aliases(self):
         events = []

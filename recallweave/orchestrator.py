@@ -1,7 +1,8 @@
 """Run one local planning pass, apply the project policy, and invoke one responder."""
 import json
 import re
-from . import boundary, memory, ollama, providers
+import unicodedata
+from . import boundary, memory, ollama, providers, restrictions
 from .isolation import offline_worker
 from .store import Store
 
@@ -30,17 +31,17 @@ def plan_schema(choices=None):
     return {"type":"object", "properties":fields, "required":list(fields), "additionalProperties":False}
 
 
-def model_privacy(entities, source):
+def model_privacy(entities, withheld):
     """Keep explicit restrictions irreversible and uncertain labels opaque on the wire."""
     classified, opaque = [], []
-    restricted = memory.explicitly_private(source)
+    restricted = {unicodedata.normalize("NFKC", s).casefold() for s in withheld}
     for item in entities:
         if not isinstance(item, dict) or not isinstance(item.get("text"),str) or not item["text"].strip():
             raise ValueError("Invalid privacy annotation.")
         kind = item.get("kind", "data")
         if not isinstance(kind,str):
             raise ValueError("Invalid privacy annotation.")
-        if item.get("level") == "local_only" and not restricted and not re.search(
+        if item.get("level") == "local_only" and unicodedata.normalize("NFKC", item["text"]).casefold() not in restricted and not re.search(
                 r"credential|password|secret|token|senha|key", kind, re.I):
             # The model supplied no user restriction. Keep the original local even in
             # Authorized; a reversible reference lets the responder quote this phrase.
@@ -212,11 +213,35 @@ def _run(store, req, emit):
                     raise ValueError("The local privacy scan was incomplete. No message was sent.")
                 entities.extend(found["entities"])
         stale = sorted({t for m in used for t in store.stale_turn_ids(project,m["id"])})
-        entities, opaque = model_privacy(entities, question + "\n" + raw_context)
+        # Only direct user declarations become durable policy. Document restrictions
+        # affect this request. An ambiguous restriction prevents external dispatch.
+        try:
+            declared = restrictions.literals(question)
+        except ValueError:
+            if external:
+                raise
+            declared = set()
+        withheld = store.restrict(project, declared)
+        if external:
+            for document in docs:
+                withheld.update(restrictions.literals(document["text"]))
+        for fact in store.private_memories(project):
+            withheld.update(fact[k] for k in ("subject","value","source_title","source_text"))
+        entities, opaque = model_privacy(entities, withheld)
+        inherited = {}
+        if external:
+            for entry in histories:
+                inherited.update(store.issued_aliases(project, chat, route, entry["turn"]))
+            for alias, literal in list(inherited.items()):
+                protected, _ = boundary.project(store, project, chat, route, literal, entities=entities,
+                                                local_only=withheld, authorized=True)
+                if "[private]" in protected:
+                    withheld.add(alias)
+                    del inherited[alias]
         emitted = {}
         def project_text(text):
             value, aliases = boundary.project(store, project, chat, route, text,
-                entities=entities, opaque=opaque, authorized=mode=="Authorized",
+                entities=entities, opaque=opaque, local_only=withheld, authorized=mode=="Authorized",
                 protect_contextual=route in req["protect_contextual"])
             emitted.update(aliases)
             return value
@@ -225,10 +250,7 @@ def _run(store, req, emit):
                                    project_text=project_text if external else None)
         packet["memory_ids"] = list(dict.fromkeys([*packet["memory_ids"],
             *(i for h in histories for i in h["citations"])]))
-        if external:
-            for entry in histories:
-                earlier = store.issued_aliases(project, chat, route, entry["turn"])
-                emitted.update(earlier)
+        emitted.update(inherited)
         emitted = {key:value for key,value in emitted.items() if key in packet["context"]}
         packet["aliases"] = list(emitted)
         packet = providers.apply_model(packet,model,req["effort"])
