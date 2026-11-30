@@ -54,6 +54,10 @@ CREATE TABLE IF NOT EXISTS aliases (
     alias TEXT NOT NULL UNIQUE,
     PRIMARY KEY(project_id, chat_id, destination, kind, literal)
 );
+CREATE TABLE IF NOT EXISTS restricted_literals (
+    project_id INTEGER NOT NULL REFERENCES projects(id), literal TEXT NOT NULL,
+    PRIMARY KEY(project_id, literal)
+);
 CREATE TABLE IF NOT EXISTS turn_aliases (
     turn_id INTEGER NOT NULL REFERENCES turns(id),
     alias TEXT NOT NULL REFERENCES aliases(alias),
@@ -209,6 +213,13 @@ class Store:
             db.execute("INSERT INTO aliases(project_id,chat_id,destination,kind,literal,alias) VALUES (?,?,?,?,?,?)",
                        (*key, alias))
             return alias
+
+    def restrict(self, project_id, literals=()):
+        ensure_persistable(list(literals))
+        with self._write() as db:
+            db.executemany("INSERT OR IGNORE INTO restricted_literals(project_id,literal) VALUES (?,?)",
+                           [(project_id, literal) for literal in literals])
+            return {r[0] for r in db.execute("SELECT literal FROM restricted_literals WHERE project_id=?", (project_id,))}
 
     def issued_aliases(self, project_id, chat_id, destination, turn_id):
         with self._lock:

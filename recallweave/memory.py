@@ -6,14 +6,13 @@ import re
 import unicodedata
 
 from .boundary import ensure_persistable
+from .restrictions import explicitly_private
 
 
 _UNCERTAIN = re.compile(
     r"\b(?:if|maybe|perhaps|might|could|hypothetical|example|translate|pretend|suppose|imagine|"
     r"or|ou|either|not|never|isn't|isnt|isn’t|don't|dont|no longer|unless|se|talvez|poderia|suponha|exemplo|"
     r"hipotese|traduza|finja|nao|nunca|supostamente|ouvi|disseram|heard|rumor|rumour|allegedly)\b")
-_PRIVATE = re.compile(r"\b(?:local[- ]only|keep (?:it |this )?private|confidential|somente local|"
-                      r"apenas local|mantenha (?:isso )?privado|confidencial|entre nos)\b")
 _CORRECTION = re.compile(r"\b(?:correct(?:ion|ed)?|change[ds]?|update[d]?|instead|actually|now|"
                          r"corrig\w*|correcao|corrija|mude\w*|mudou|atualiz\w*|agora|na verdade)\b")
 _LINK = re.compile(r"(?:(?:is|are|will be|uses?|prefers?|chose|approved|selected|moved to|has changed to|"
@@ -104,7 +103,7 @@ def _apply(store, db, project, chat, turn, question, item):
     same = [row for row in current if _fold(row["subject"]) == _fold(subject)]
     status, version = "suggested", None
     explicit = _expressly_asserted(question, evidence, subject, value)
-    private = private or bool(_PRIVATE.search(_fold(question)))
+    private = private or explicitly_private(evidence)
     correction_prefix = re.search(r"\b(?:correction|correcao|corrigindo)\s*:\s*$",
                                   _fold(question[:question.index(evidence)]))
     corrective = bool(_CORRECTION.search(_fold(evidence)) or correction_prefix)
