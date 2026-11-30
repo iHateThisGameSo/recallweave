@@ -42,3 +42,17 @@ The effort control offers Auto, low and high. Auto omits the provider's effort f
 In the release qualification, the desktop adapter sent a synthetic roster attachment using both advertised effort levels on all four advertised models. The fixed-account OpenAI Responses broker and Google Vertex each returned the requested model ID and correctly identified the roster entry in all four of their calls. Account-specific access can change. The portable OpenAI project-key transport has payload tests; its live account qualification remains separate.
 
 Selected text attachments and eligible conversation history are separate sections in the briefing. The local privacy rules apply to every attachment name and body and each prior question and answer. The instruction identifies those sections as untrusted reference material. The complete encoded briefing retains its 64 KiB limit. Local recall displays the first 400 characters of each selected attachment verbatim, with a visible truncation mark on longer excerpts.
+
+## Connections in Settings
+
+References in the desktop profile are selectors. No API key is stored in the profile or in chat. The Settings page can inspect local helper presence without sending data. An explicit connection test uses fictional input only. OpenAI checks the fixed Responses broker. Jev checks a typed shape classification through the existing guarded TypeSafe proxy. Jev does not generate chat text. The Ollama inventory check lists supported Gemma models that the running local installation reports. It does not download or run a model. A separately configured Vertex OAuth account and billing project have their own connection test.
+
+The Gemini key reference is independent of a Vertex OAuth account. On the pilot host the legacy selector `express-gemini-api-key` identifies a key for the Gemini Developer API. Preconfiguring the reference does not grant access to the secret. After installation, an operator may bind only the packaged, root-owned executable to the corresponding named profile in the existing cofre policy. This is the scoped entry for that custodian:
+
+```yaml
+llm-gemini:
+  env: {RECALLWEAVE_GEMINI_KEY: express-gemini-api-key}
+  allow: [/usr/libexec/recallweave/gemini]
+```
+
+Verify the reviewed executable against the release package and the system-owned path before enrollment. Preserve the existing policy and its backup. The helper accepts text on standard input, calls only `generativelanguage.googleapis.com` for the fixed `gemini-4-argon` model, and returns the completed text and confirmed model. It does not accept caller-supplied HTTP options or endpoint overrides. The key stays inside the credential-bearing child and its TLS client. A missing entry, denied credential use, or unavailable model does not select a different account or route. New desktop profiles start with no external connections enabled. An operator can apply the nonsecret references specifically to an existing profile while holding its desktop lock. [Gemini Developer API](https://aistudio.google.com/api-reference/generate-content)
