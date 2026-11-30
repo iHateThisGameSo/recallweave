@@ -4,10 +4,11 @@ RecallWeave is a Linux desktop app for continuing a project with another AI prov
 
 ## Install and open
 
-On Ubuntu 24.04 with a graphical session, download the Debian package and run:
+On Ubuntu 24.04 with a graphical session, download the Debian package and SHA256SUMS from the release. Open a terminal in the download directory and run:
 
 ```sh
-sudo apt install ./recallweave_0.1.0_all.deb
+sha256sum -c SHA256SUMS
+sudo apt install ./recallweave_0.2.0_all.deb
 recallweave
 ```
 
@@ -17,19 +18,25 @@ To try the same package without administrator access on a machine with those dep
 
 ```sh
 trial=$(mktemp -d)
-dpkg-deb -x ./recallweave_0.1.0_all.deb "$trial"
+dpkg-deb -x ./recallweave_0.2.0_all.deb "$trial"
 XDG_DATA_HOME="$trial/data" "$trial/usr/bin/recallweave"
 ```
 
 To build the package from a checkout, run `./scripts/build-deb`. The resulting file is in `dist/`. The package has no maintainer scripts. See [provider setup](docs/providers.md) before enabling external calls.
 
+## Chat workspace
+
+Start typing in the composer. **Enter** sends and **Shift+Enter** starts a new line. Use the paperclip or drop a document on the message field. Add UTF-8 text, Markdown, CSV, source code, DOCX body text or a PDF with a text layer. PDF extraction uses the optional distribution package poppler-utils. Scanned images need an OCR text export. Each message accepts up to eight files and 48 KB of extracted text. Remove a file using its chip. Files are read locally and the prepared text appears in the remote preview. Local recall can show source excerpts offline. The model menu beside the paperclip selects automatic routing, a provider account, model, reasoning effort and privacy mode. The available options reflect the selected destination. Without an approved external route, Auto uses local recall.
+
+Use **New chat** to start another conversation in the same project. The sidebar shows each conversation by its first message. In a narrow window the top-left sidebar button opens the list. The current chat, sent messages and replies survive restart. When upgrading from 0.1, existing messages become one conversation per project. Drafts in the composer survive switching chats during the current session.
+
 ## Try a correction across providers
 
-1. Choose **New project** and create *Harbor field study*. Open **Decisions → Add decision**. Enter *Harbor launch deadline* as the subject and *14 August* as the decision. Import a UTF-8 document or enter a source title and the sentence that supports the date. Save.
-2. In **Conversation**, enter *Draft a sentence with the Harbor launch deadline and cite the source.* Select provider A, choose **Review message**, inspect the destination and the text, then send. For a local walkthrough use **Offline** and **Auto**.
-3. In **Decisions**, select the deadline and choose **Correct decision**. Change the date to *28 August*, name the new source *Amendment.txt*, replace its supporting text, and save. The earlier draft now shows **Needs revision**.
-4. Close the window and reopen RecallWeave using the same profile. Select provider B. Ask *What is the current Harbor launch deadline? Cite the source and identify the draft that needs revision.* Review and send. Open **View context and sources → Open source**. Select the earlier turn to compare its original evidence.
-5. To reuse previous conversation text, select that turn and check **Include selected turn in next request**. Each turn otherwise starts with the task and the matching current decisions. The full transcript stays available locally.
+1. Create a project with the plus beside the project selector. Choose **Memory → Add decision**. Enter *Harbor launch deadline* as the subject and *14 August* as the decision. Add a source title and the sentence that supports the date. Save and close Memory.
+2. In the composer, ask *Draft a sentence with the Harbor launch deadline and cite the source.* Select provider A in the model menu. Send, inspect the destination and prepared text, and confirm. For an offline walkthrough, select Offline and Auto.
+3. In **Memory**, select the deadline and choose **Correct decision**. Change the date to *28 August*, name the new source *Amendment.txt*, update the excerpt and save. The earlier draft shows **Needs revision**.
+4. Close and reopen the app. Select provider B in the same conversation. Ask *What is the current Harbor launch deadline? Cite the source and identify the draft that needs revision.* Use **Context & sources** below either reply to inspect the exact briefing and open its cited source.
+5. Follow-ups can include the four most recent completed, current exchanges from the open chat, with bounded excerpts. A remote destination receives prior conversation text only for the same route and privacy mode. Changing providers can still retrieve the project's current sourced decisions. Every external send has a review step.
 
 ## Privacy and recovery
 

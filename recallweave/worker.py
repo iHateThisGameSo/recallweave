@@ -26,7 +26,8 @@ def main():
             from .isolation import offline_worker
             offline_worker()
         from .providers import run
-        answer = run(request["mode"], request["route"], request["context"])
+        answer = run(request["mode"], request["route"], request["context"],
+                     model=request.get("model", "Auto"), effort=request.get("effort", "Auto"))
         print(json.dumps({"answer": answer}, ensure_ascii=False))
     except Exception as error:
         # Provider implementations must only expose sanitized, user-facing errors.
