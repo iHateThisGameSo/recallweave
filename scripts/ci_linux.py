@@ -29,6 +29,7 @@ REQUIRED_TESTS = frozenset((
     "test_handoff.HandoffTests.test_resolve_saved_citation_after_two_corrections",
     "test_handoff.HandoffTests.test_visibility_applied_before_recall_limit_and_unfinished_drafts_omitted",
     "test_model_options.ModelOptionsTests.test_history_and_attachment_privacy_survives_serialization",
+    "test_model_options.ModelOptionsTests.test_history_masks_each_full_field_before_excerpting",
     "test_model_options.ModelOptionsTests.test_invalid_pairs_are_rejected_before_transport",
     "test_model_options.ModelOptionsTests.test_local_attachment_is_an_excerpt_and_external_text_is_bounded",
     "test_model_options.ModelOptionsTests.test_manual_request_rejects_an_unconfirmed_account_result_without_retry",

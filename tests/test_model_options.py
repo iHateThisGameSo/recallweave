@@ -100,6 +100,18 @@ class ModelOptionsTests(unittest.TestCase):
         self.assertNotIn("history", old)
         self.assertNotIn("attachments", old)
 
+    def test_history_masks_each_full_field_before_excerpting(self):
+        secret = "Synthetic restricted designation"
+        def crossing(limit):
+            return "." * (limit - len(secret) + 2) + secret + " beyond"
+        previous = {"question": crossing(900), "answer": crossing(1800),
+                    "attachments": [{"name": crossing(120), "text": crossing(1200)}]}
+        for mode in ("Authorized", "Assisted"):
+            result = p.prepare(mode, self.vertex, "Continue", [], history=[previous],
+                               private_memories=[{"value": secret, "private": True}])
+            self.assertNotIn("Synthetic restricted", result["context"])
+            self.assertEqual(result["context"].count("[private]"), 4)
+
     def test_local_attachment_is_an_excerpt_and_external_text_is_bounded(self):
         text = "Original log. " * 40
         item = {"name": "Archive.txt", "text": text}

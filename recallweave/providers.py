@@ -219,7 +219,18 @@ def prepare(mode, route, question, memories, *, allowed_routes=(), private_memor
         for row in rows:
             if not isinstance(row, dict) or any(not isinstance(row.get(k), str) for k in keys):
                 raise ValueError("An attachment or history entry contains invalid text.")
-            projected.append({k: project(row[k]) for k in keys})
+            entry = {k: project(row[k]) for k in keys}
+            if field == "history":
+                entry["question"] = entry["question"][:900]
+                entry["answer"] = entry["answer"][:1800]
+                snippets = []
+                for doc in row.get("attachments", [])[:3]:
+                    if not isinstance(doc, dict) or not all(isinstance(doc.get(k), str) for k in ("name", "text")):
+                        raise ValueError("Invalid earlier attachment.")
+                    snippets.append({"name": project(doc["name"])[:120], "excerpt": project(doc["text"])[:1200]})
+                if snippets:
+                    entry["question"] += "\nEarlier attachment excerpts: " + json.dumps(snippets, ensure_ascii=False)
+            projected.append(entry)
         if projected:
             briefing[field] = projected
     if "attachments" in briefing or "history" in briefing:

@@ -701,15 +701,16 @@ class Desktop(Gtk.Window):
             if external and (turn["mode"] != mode or turn["route"] != route or any(
                     self.store.memory(self.project_id, mid)["private"] for mid in turn["memory_ids"])):
                 continue
-            prior_question = turn["question"][:900]
             try:
-                docs = json.loads(turn["context"]).get("attachments", [])
-            except (ValueError, AttributeError):
-                docs = []
-            if docs:
-                snippets = [{"name": doc["name"][:120], "excerpt": doc["text"][:1200]} for doc in docs[:3]]
-                prior_question += "\nEarlier attachment excerpts: " + json.dumps(snippets, ensure_ascii=False)
-            history.append({"question": prior_question, "answer": turn["answer"][:1800]})
+                prior = json.loads(turn["context"])
+            except (ValueError, TypeError):
+                prior = {}
+            if not isinstance(prior, dict):
+                prior = {}
+            if external and not isinstance(prior.get("task"), str):
+                continue
+            history.append({"question": prior.get("task", turn["question"]), "answer": turn["answer"],
+                            "attachments": prior.get("attachments", [])})
             used.extend(turn["memory_ids"])
         stale = sorted({tid for fact in facts for tid in self.store.stale_turn_ids(self.project_id, fact["id"])})
         packet = providers.prepare(mode, route, question, facts, stale_drafts=stale, history=history,
