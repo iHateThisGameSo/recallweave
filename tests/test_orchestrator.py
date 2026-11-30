@@ -77,7 +77,8 @@ class OrchestrationTests(unittest.TestCase):
 
     def test_explicit_restrictions_override_missing_or_free_classification(self):
         for request in ("Repeat HARBOR. Never share MARINA.", "MARINA must never leave this device.",
-                        "Este nome só pode ficar neste dispositivo: MARINA."):
+                        "Este nome só pode ficar neste dispositivo: MARINA.", "Keep this private: MARINA.",
+                        "Confidencial: MARINA.", "Nunca compartilhe MARINA."):
             withheld = self.store.restrict(self.project, orchestrator.restrictions.literals(request))
             self.assertEqual(withheld, {"MARINA"})
             view, emitted = orchestrator.boundary.project(self.store,self.project,self.chat,self.route,
