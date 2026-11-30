@@ -8,7 +8,7 @@ Download the Debian package and SHA256SUMS from the same release. Open a termina
 
 ```sh
 sha256sum -c SHA256SUMS
-sudo apt install ./recallweave_0.2.1_all.deb
+sudo apt install ./recallweave_0.2.2_all.deb
 recallweave
 ```
 
@@ -18,7 +18,7 @@ For a disposable trial on a machine with these dependencies:
 
 ```sh
 trial=$(mktemp -d)
-dpkg-deb -x ./recallweave_0.2.1_all.deb "$trial"
+dpkg-deb -x ./recallweave_0.2.2_all.deb "$trial"
 XDG_DATA_HOME="$trial/data" "$trial/usr/bin/recallweave"
 ```
 

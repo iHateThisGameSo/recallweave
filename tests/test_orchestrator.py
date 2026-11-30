@@ -63,6 +63,17 @@ class OrchestrationTests(unittest.TestCase):
                 orchestrator._run(self.store,req,Mock())
             run.assert_not_called()
 
+    def test_unexplained_local_label_is_reversible_but_never_exposes_original(self):
+        entities = [{"level":"local_only","text":"HARBOR","kind":"other"}]
+        for authorized in (True, False):
+            for text, expected in (("Repeat HARBOR", "Repeat HARBOR"),("Never share HARBOR","Never share [private]")):
+                annotations, opaque = orchestrator.model_privacy(entities, text)
+                view, issued = orchestrator.boundary.project(self.store,self.project,self.chat,self.route,text,
+                    authorized=authorized,entities=annotations,opaque=opaque)
+                self.assertNotIn("HARBOR",view)
+                self.assertEqual(orchestrator.boundary.rehydrate(view, issued), expected)
+        self.assertIn("free",orchestrator.plan_schema()["properties"]["entities"]["items"]["properties"]["level"]["enum"])
+
     def test_incremental_rendering_never_emits_partial_issued_aliases(self):
         events = []
         alias = "[RW_EMAIL_" + "a" * 24 + "]"

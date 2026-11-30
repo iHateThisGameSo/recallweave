@@ -58,6 +58,7 @@ REQUIRED_TESTS = frozenset((
     "test_orchestrator.OrchestrationTests.test_failed_planner_never_calls_a_responder",
     "test_orchestrator.OrchestrationTests.test_incomplete_manual_plan_blocks_remote_dispatch",
     "test_orchestrator.OrchestrationTests.test_incremental_rendering_never_emits_partial_issued_aliases",
+    "test_orchestrator.OrchestrationTests.test_unexplained_local_label_is_reversible_but_never_exposes_original",
     "test_orchestrator.OrchestrationTests.test_local_planner_cannot_change_manual_model_or_release_unissued_alias",
     "test_providers.HandoffTests.test_absent_authorization_and_unknown_privacy_fail_closed",
     "test_providers.HandoffTests.test_broker_refusals_fail_closed",

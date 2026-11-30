@@ -96,7 +96,7 @@ def _literal(text):
 
 
 def project(store, project_id, chat_id, destination, payload, *, entities=(), local_only=(),
-            authorized=False, protect_contextual=False):
+            authorized=False, protect_contextual=False, opaque=()):
     """Project structured data locally; the returned map stays with this single request."""
     if type(authorized) is not bool or type(protect_contextual) is not bool:
         raise ValueError("Invalid destination privacy policy.")
@@ -113,6 +113,7 @@ def project(store, project_id, chat_id, destination, payload, *, entities=(), lo
         if not isinstance(level, str) or level not in LEVELS or not isinstance(kind, str):
             raise ValueError("Invalid privacy annotation.")
         rules.append((_literal(entry["text"]), LEVELS[level], kind))
+    opaque_rules = [(_literal(literal), kind) for literal, kind in opaque]
     withheld = set(local_only)
     for row in store.private_memories(project_id):
         withheld.update(row[key] for key in ("subject", "value", "source_title", "source_text"))
@@ -131,6 +132,7 @@ def project(store, project_id, chat_id, destination, payload, *, entities=(), lo
         spans = [(m.start(), m.end(), priority, kind) for rule, priority, kind in rules
                  for m in rule.finditer(text) if priority == 3 or (priority == 2 and not authorized)
                  or (priority == 1 and protect_contextual)]
+        spans.extend((m.start(), m.end(), 2, kind) for rule, kind in opaque_rules for m in rule.finditer(text))
         if not authorized:
             for kind, rule in _RULES:
                 for m in rule.finditer(text):

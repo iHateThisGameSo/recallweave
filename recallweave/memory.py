@@ -33,6 +33,12 @@ def _fold(text):
     return "".join(c for c in unicodedata.normalize("NFKD", text.casefold()) if not unicodedata.combining(c))
 
 
+def explicitly_private(text):
+    return bool(_PRIVATE.search(_fold(text)) or re.search(
+        r"\b(?:do not share|don't share|never share|do not send|nao (?:envie|compartilhe)|sigiloso|restrito)\b",
+        _fold(text)))
+
+
 def _expressly_asserted(question, evidence, subject, value):
     start = question.index(evidence)
     # An extractor must not hide a conditional or a negation by quoting only
@@ -104,7 +110,7 @@ def _apply(store, db, project, chat, turn, question, item):
     same = [row for row in current if _fold(row["subject"]) == _fold(subject)]
     status, version = "suggested", None
     explicit = _expressly_asserted(question, evidence, subject, value)
-    private = private or bool(_PRIVATE.search(_fold(question)))
+    private = private or explicitly_private(question)
     correction_prefix = re.search(r"\b(?:correction|correcao|corrigindo)\s*:\s*$",
                                   _fold(question[:question.index(evidence)]))
     corrective = bool(_CORRECTION.search(_fold(evidence)) or correction_prefix)
