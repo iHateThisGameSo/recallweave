@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=RecallWeave
+Comment=Resume conversations with sourced project decisions
+Exec=recallweave
+Icon=accessories-text-editor
+Terminal=false
+Categories=Office;

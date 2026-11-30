@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+prefix=$(CDPATH='' cd -- "$(dirname -- "$(readlink -f -- "$0")")/.." && pwd)
+# Use only the bundled package as the application import path, also in workers.
+cd /
+export PYTHONPATH="$prefix/lib/recallweave"
+export PYTHONNOUSERSITE=1
+exec /usr/bin/python3 -P -m recallweave "$@"

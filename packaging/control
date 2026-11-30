@@ -1,0 +1,11 @@
+Package: recallweave
+Version: 0.1.0
+Architecture: all
+Maintainer: Persio Pucci <18144083+iHateThisGameSo@users.noreply.github.com>
+Depends: python3 (>= 3.11), python3-gi, gir1.2-gtk-3.0, libseccomp2
+Section: utils
+Priority: optional
+Homepage: https://github.com/iHateThisGameSo/recallweave
+Description: Local project memory for cross-provider conversations
+ Review versioned decisions with sources, inspect a prepared briefing and
+ identify drafts affected by corrections.

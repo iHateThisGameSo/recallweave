@@ -1,0 +1,90 @@
+"""Durable turn dispatch for a single desktop profile."""
+import fcntl
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+from threading import Thread
+
+
+def open_profile():
+    os.umask(0o077)
+    data = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
+    folder = data / "recallweave"
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd = (folder / "desktop.lock").open("a")
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        fd.close()
+        raise ValueError("This profile is already open.") from None
+    return folder, fd
+
+
+class Dispatcher:
+    def __init__(self, store, schedule):
+        self.store = store
+        self.schedule = schedule
+        self.active = None
+        for project in store.projects():
+            for turn in store.turns(project["id"]):
+                if turn["status"] == "pending":
+                    store.interrupt(turn["id"], "Desktop stopped. Delivery unknown. No automatic retry.")
+
+    def start(self, project, question, mode, packet, done):
+        if self.active:
+            raise ValueError("A reply is already in progress.")
+        turn = self.store.begin(project, question, packet["route"], mode,
+                                packet["context"], packet["memory_ids"])
+        try:
+            process = subprocess.Popen(
+                [sys.executable, "-m", "recallweave.worker", str(os.getpid())],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                text=True, start_new_session=True)
+        except OSError:
+            self.store.interrupt(turn, "Could not start the local worker.")
+            raise
+        self.active = (turn, process)
+        request = {key: packet[key] for key in ("route", "context")}
+        request["mode"] = mode
+
+        def wait():
+            try:
+                output, _ = process.communicate(json.dumps(request), timeout=180)
+                result = json.loads(output)
+            except subprocess.TimeoutExpired:
+                self.kill(process)
+                process.communicate()
+                result = {"error": "Provider timed out. Delivery unknown."}
+            except (OSError, ValueError):
+                result = {"error": "Worker stopped. Delivery unknown."}
+            self.schedule(self._complete, turn, result, done)
+
+        Thread(target=wait, daemon=True).start()
+        return turn
+
+    @staticmethod
+    def kill(process):
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
+    def _complete(self, turn, result, done):
+        if self.active and self.active[0] == turn:
+            self.active = None
+            if isinstance(result, dict) and isinstance(result.get("answer"), str):
+                self.store.finish(turn, result["answer"])
+            else:
+                self.store.interrupt(turn, result.get("error", "Unknown worker result."))
+            done()
+        return False
+
+    def cancel(self):
+        if self.active:
+            turn, process = self.active
+            self.kill(process)
+            self.active = None
+            self.store.interrupt(turn, "Interrupted locally. External delivery may have occurred.")

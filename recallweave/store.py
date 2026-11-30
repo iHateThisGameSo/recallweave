@@ -131,6 +131,19 @@ class Store:
                 WHERE v.project_id=? AND v.private=1 ORDER BY v.id DESC""", (project_id,))
             return [_memory(row) for row in rows]
 
+    def current_version(self, project_id, version_id):
+        """Resolve a saved citation to its current successor within one project."""
+        with self._lock:
+            row = self._db.execute(f"""WITH RECURSIVE chain(id) AS (
+                SELECT id FROM versions WHERE id=? AND project_id=?
+                UNION ALL SELECT v.id FROM versions v JOIN chain ON v.previous=chain.id
+                WHERE v.project_id=?
+            ) SELECT {_COLUMNS} FROM versions v JOIN chain ON v.id=chain.id
+            WHERE {_NO_SUCCESSOR}""", (version_id, project_id, project_id)).fetchone()
+            if row is None:
+                raise ValueError("This project has no such memory version.")
+            return _memory(row)
+
     def stale_turn_ids(self, project_id, version_id):
         """Trace turns that used a superseded version of this decision."""
         with self._lock:
