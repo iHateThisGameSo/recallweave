@@ -14,6 +14,47 @@ import tempfile
 import unittest
 
 
+# Review inventory changes together with the test coverage they replace.
+REQUIRED_TESTS = frozenset((
+    "test_accounts.AccountTests.test_persist_selectors_and_validate_before_changing_profile",
+    "test_handoff.HandoffTests.test_resolve_saved_citation_after_two_corrections",
+    "test_handoff.HandoffTests.test_visibility_applied_before_recall_limit_and_unfinished_drafts_omitted",
+    "test_providers.HandoffTests.test_absent_authorization_and_unknown_privacy_fail_closed",
+    "test_providers.HandoffTests.test_broker_refusals_fail_closed",
+    "test_providers.HandoffTests.test_cloud_transport_receives_only_reviewed_text_at_fixed_host",
+    "test_providers.HandoffTests.test_curl_declines_redirect_without_resubmission",
+    "test_providers.HandoffTests.test_explicit_private_rows_stay_local",
+    "test_providers.HandoffTests.test_local_ranking_and_same_provider_account_tie",
+    "test_providers.HandoffTests.test_malformed_config_cannot_redirect",
+    "test_providers.HandoffTests.test_modes_and_auto",
+    "test_providers.HandoffTests.test_offline_executes_without_processes",
+    "test_providers.HandoffTests.test_optional_model_and_declared_detection_limits",
+    "test_providers.HandoffTests.test_private_value_in_task_and_public_source_is_removed",
+    "test_providers.HandoffTests.test_reviewed_text_exact_and_contact_rules",
+    "test_recall_evaluation.RecallEvaluationTest.test_top_result_matches_corrected_value_and_source",
+    "test_runtime.RuntimeTests.test_abrupt_exit_reopens_pending_turn_without_replay",
+    "test_runtime.RuntimeTests.test_offline_worker_and_children_cannot_open_sockets",
+    "test_runtime.RuntimeTests.test_worker_death_stops_helper_before_settling_turn",
+    "test_store.StoreTest.test_concurrent_writers_cannot_branch_a_decision",
+    "test_store.StoreTest.test_private_history_and_transitive_draft_links",
+    "test_store.StoreTest.test_project_scope_homonyms_and_historical_source",
+    "test_store.StoreTest.test_repeat_and_conflicting_corrections",
+    "test_store.StoreTest.test_search_noise_and_result_limit",
+    "test_store.StoreTest.test_stale_turns_follow_selected_dependencies",
+    "test_store.StoreTest.test_turn_retry_and_terminal_transitions",
+))
+
+
+class ReleaseResult(unittest.TextTestResult):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.passed_ids = set()
+
+    def addSuccess(self, test):
+        super().addSuccess(test)
+        self.passed_ids.add(test.id())
+
+
 def require(condition, message):
     if not condition:
         raise SystemExit(message)
@@ -94,7 +135,9 @@ def main():
     loader = unittest.TestLoader()
     suite = loader.discover(str(root / "tests"))
     expected_count = suite.countTestCases()
-    result = unittest.TextTestRunner(verbosity=2).run(suite)
+    result = unittest.TextTestRunner(verbosity=2, resultclass=ReleaseResult).run(suite)
+    missing = REQUIRED_TESTS - result.passed_ids
+    require(not missing, "Required release tests did not pass: " + ", ".join(sorted(missing)))
     require(not loader.errors and result.wasSuccessful() and not result.skipped
             and result.testsRun == expected_count and expected_count > 0, "Incomplete test suite")
 
