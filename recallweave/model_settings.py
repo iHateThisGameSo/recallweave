@@ -1,13 +1,14 @@
 """Project-level champion and contender controls for Settings."""
 import json
 
-from . import model_roles, providers
+from . import boundary, model_roles, providers
 from .widgets import Gtk, column, field, label
 
 
 def destination_name(route):
     # The full ID is persisted by previous versions in routing, privacy and history.
-    return route.rsplit(" · ", 1)[0]
+    name = route.rsplit(" · ", 1)[0]
+    return name.split("#", 1)[0] if route.startswith(providers.CODEX_PREFIX) else name
 
 
 def load(folder, project):
@@ -80,6 +81,7 @@ class ModelSettings:
             name = champion.get_active_id()
             contenders = [n for n, check in checks.items() if n != name and check.get_active()]
             values[route] = dict(champion=name, contenders=contenders, use_for=preference.get_text().strip())
+        boundary.ensure_persistable([entry["use_for"] for route, entry in values.items() if route in self.rows])
         pending = self.path.with_suffix(".tmp")
         pending.write_text(json.dumps(values))
         pending.replace(self.path)

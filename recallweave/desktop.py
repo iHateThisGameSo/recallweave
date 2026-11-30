@@ -11,7 +11,7 @@ from gi.repository import Gdk, Gio, GLib, Pango
 from .chat_widgets import action, mark, reading_label, style
 from .attachments import read_attachment, TEXT_LIMIT
 from .widgets import Gtk, button, column, content, dialog, field, import_source, label, row, scroll, show_text, textview
-from . import accounts, connections, model_roles, model_settings, ollama, providers
+from . import accounts, codex_session, connections, model_roles, model_settings, ollama, providers
 from .runtime import Dispatcher, open_profile
 from .store import Store
 
@@ -227,15 +227,27 @@ class Desktop(Gtk.Window):
     def toggle_sidebar(self):
         self.rail.set_visible(not self.rail.get_visible())
 
-    def fill_routes(self):
+    def fill_routes(self, selected="Auto"):
         self.route.remove_all()
-        for name in providers.routes():
-            self.route.append(name, "Ollama · " + ollama.model_name() if name == providers.LOCAL else model_settings.destination_name(name))
-        self.route.set_active_id("Auto")
+        routes = providers.routes()
+        for name in routes:
+            caption = "Ollama · " + ollama.model_name() if name == providers.LOCAL else model_settings.destination_name(name)
+            self.route.append(name, caption)
+        if selected not in routes:
+            self.route.append(selected, "Unavailable · " + model_settings.destination_name(selected))
+        self.route.set_active_id(selected)
 
     def route_changed(self, *_):
         route = self.route.get_active_id()
         if not route:
+            return
+        if route not in providers.routes():
+            for combo in (self.model, self.effort):
+                combo.remove_all()
+                combo.append("Auto", "Unavailable")
+                combo.set_active(0)
+                combo.set_sensitive(False)
+            self.model_btn.set_label("Unavailable · choose destination  ▾")
             return
         options = providers.model_options(route)
         self.model.remove_all()
@@ -251,7 +263,7 @@ class Desktop(Gtk.Window):
 
     def model_changed(self, *_):
         route, model = self.route.get_active_id(), self.model.get_active_id()
-        if not route or not model:
+        if not route or not model or route not in providers.routes():
             return
         options = providers.model_options(route, model)["efforts"]
         self.effort.remove_all()
@@ -262,7 +274,7 @@ class Desktop(Gtk.Window):
 
     def model_caption(self, *_):
         route, model = self.route.get_active_id(), self.model.get_active_id()
-        if route and model:
+        if route and model and route in providers.routes():
             name = model if model != "Auto" else ("Auto model" if route == "Auto" else route.split(" · ")[0])
             privacy = self.mode.get_active_id()
             effort = self.effort.get_active_id()
@@ -476,8 +488,8 @@ class Desktop(Gtk.Window):
                 warning.set_text(str(error))
                 continue
             previous = [c.get_active_id() for c in (self.route, self.model, self.effort)]
-            self.fill_routes()
-            for combo, value in zip((self.route, self.model, self.effort), previous):
+            self.fill_routes(previous[0] or "Auto")
+            for combo, value in zip((self.model, self.effort), previous[1:]):
                 if value:
                     combo.set_active_id(value)
             break
@@ -497,6 +509,10 @@ class Desktop(Gtk.Window):
     def configure_routes(self):
         popup, body = dialog(self, "External accounts allowed for Auto", "_Apply")
         current = self.allowed_routes()
+        if any(route.startswith(providers.CODEX_PREFIX) for route in providers.routes()):
+            hint = label("When Codex is enabled for Auto, Sol uses the ChatGPT login. Select the OpenAI API manually to use API credits.")
+            hint.set_line_wrap(True)
+            body.pack_start(hint, False, False, 0)
         options = []
         for name in providers.routes():
             if name not in ("Auto", providers.LOCAL):
@@ -592,8 +608,7 @@ class Desktop(Gtk.Window):
         self.composer.get_buffer().set_text(text)
         if not self.mode.set_active_id(mode):
             self.mode.set_active_id("Assisted")
-        if not self.route.set_active_id(route):
-            self.route.set_active_id("Auto")
+        self.fill_routes(route)
         if not self.model.set_active_id(model):
             self.model.set_active_id("Auto")
         if not self.effort.set_active_id(effort):
@@ -812,8 +827,8 @@ class Desktop(Gtk.Window):
                            effort=self.effort.get_active_id(), allowed=self.allowed_routes(),
                            model_roles=model_settings.load(self.folder, self.project_id),
                            protect_contextual=self.privacy_settings())
-            if request["model"] == "Auto" and request["selected"] not in ("Auto", providers.LOCAL):
-                request["model"] = model_roles.resolve(request["selected"], request["model_roles"])["champion"]
+            if request["selected"] not in providers.routes():
+                raise ValueError("The selected destination is unavailable. Choose a destination before sending.")
             self.live_text.clear()
             if request["mode"] == "Offline" and request["selected"] not in ("Auto", providers.LOCAL):
                 raise ValueError("Choose the local model or Auto for Offline.")
@@ -852,6 +867,15 @@ def main():
         popup.run()
         popup.destroy()
         return
+    # Only the official client inspects the authentication state. Worker processes
+    # inherit the public account selector and verify it again before each request.
+    os.environ.pop(providers.CODEX_ACCOUNT, None)
+    try:
+        account = codex_session.identity()
+    except (ValueError, OSError):
+        account = None
+    if account:
+        os.environ[providers.CODEX_ACCOUNT] = account
     window = Desktop(folder)
     window.show_all()
     try:

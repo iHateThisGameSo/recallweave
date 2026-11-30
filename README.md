@@ -43,3 +43,5 @@ The private-permission profile lives under XDG_DATA_HOME/recallweave, normally ~
 Run python3 -m unittest discover -s tests and ./scripts/build-deb. The Debian package is written under dist. On a Linux desktop with AT-SPI, scripts/desktop-demo.py exercises an extracted or installed launcher using a disposable project, synthetic conversation and a real worker interruption. The official release check runs on Glenn. [CI contract](docs/native-ci.md) · [Evaluation](docs/memory-evaluation.md) · [Milestones](docs/progress.md)
 
 The code is Apache-2.0. Voice, unrestricted tool execution, remote machines, sync and additional operating systems are outside this Linux release.
+
+In **Settings → Models**, set each destination’s champion, available contenders and task preferences. **Settings → Routing** controls which destinations Auto may use for the project. When a signed-in Codex destination is enabled, Sol uses the ChatGPT subscription in Auto.

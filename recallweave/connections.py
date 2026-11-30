@@ -40,6 +40,10 @@ def status():
             else:
                 state = "Ready to test"
         rows.append(dict(id=identity, name=name, reference=reference, state=state, detail=detail))
+    codex = next((r for r in providers.routes() if r.startswith(providers.CODEX_PREFIX)), None)
+    if codex:
+        rows.append(dict(id="codex", name="Codex · ChatGPT", reference=codex, state="Signed in",
+                         detail="Uses the local Codex login and the account’s ChatGPT usage limits."))
     vertex = _vertex_route()
     if vertex:
         rows.append(dict(id="vertex", name="Google Vertex", reference=vertex, state="Ready to test",
@@ -88,6 +92,12 @@ def probe(identity):
     if identity == "ollama":
         ollama.verify_local_model()
         return "Local model verified: " + ollama.model_name()
+    if identity == "codex":
+        from . import codex_session
+        account = codex_session.identity()
+        if not account or account != os.getenv(providers.CODEX_ACCOUNT):
+            raise ValueError("The Codex login changed. Reopen RecallWeave to select the current account.")
+        return "ChatGPT login verified."
     if identity == "vertex":
         route = _vertex_route()
         if not route:

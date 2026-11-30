@@ -14,6 +14,8 @@ OPENAI_HOST = "api.openai.com"
 VERTEX_HOST = "aiplatform.googleapis.com"
 OPENAI_MODEL = "gpt-6.1-sol"
 VERTEX_MODEL = "gemini-3.7-flash"
+CODEX_PREFIX = "Codex · ChatGPT · "
+CODEX_ACCOUNT = "RECALLWEAVE_CODEX_ACCOUNT"
 GEMINI_HOST = "generativelanguage.googleapis.com"
 GEMINI_MODEL = "gemini-4-argon"
 GEMINI_HELPER = Path("/usr/libexec/recallweave/gemini")
@@ -53,7 +55,19 @@ def _configured():
     if (os.getenv("RECALLWEAVE_GEMINI_PROFILE") == GEMINI_REFERENCE
             and os.access(GEMINI_HELPER, os.X_OK) and os.access(Path.home() / "bin/cofre", os.X_OK)):
         result[f"Gemini · {GEMINI_REFERENCE} · {GEMINI_HOST} · {GEMINI_MODEL}"] = ("gemini", GEMINI_REFERENCE)
+    account = os.getenv(CODEX_ACCOUNT, "")
+    email, _, workspace = account.rpartition("#")
+    if ACCOUNT.fullmatch(email) and re.fullmatch(r"[a-f0-9]{16}", workspace):
+        result[f"{CODEX_PREFIX}{account} · gpt-6.2-sol"] = ("codex", account)
     return result
+
+
+def eligible_routes(allowed):
+    """Keep approved subscription routes ahead of their metered equivalents."""
+    approved = set(allowed)
+    prefer_codex = any(item.startswith(CODEX_PREFIX) for item in approved)
+    return [route for route, identity in _configured().items()
+            if route in approved and not (prefer_codex and identity[0] == "openai")]
 
 
 def routes():
@@ -69,7 +83,7 @@ def model_options(route, model="Auto"):
     identity = _configured().get(route)
     if identity is None:
         raise ValueError("The selected destination is no longer configured.")
-    catalog = MODEL_CATALOG[identity[0]]
+    catalog = MODEL_CATALOG["openai" if identity[0] == "codex" else identity[0]]
     default = next(iter(catalog))
     selected = default if model == "Auto" else model
     if not isinstance(selected, str) or selected not in catalog:
@@ -120,7 +134,7 @@ def system_one(question, eligible):
     scores = {}
     for route in eligible:
         kind = configured[route][0]
-        counts = ROUTING_COUNTS["vertex" if kind == "gemini" else kind]
+        counts = ROUTING_COUNTS[{"gemini": "vertex", "codex": "openai"}.get(kind, kind)]
         denominator = sum(counts.values()) + len(VOCABULARY)
         scores[route] = sum(math.log((1 + counts[w]) / denominator) for w in words)
     ordered = sorted(scores, key=scores.get, reverse=True)
@@ -136,7 +150,7 @@ def resolve_route(mode, route, question, allowed=()):
         raise ValueError("Offline tasks can only use local recall.")
     if route != "Auto":
         return route
-    eligible = [r for r in _configured() if r in allowed]
+    eligible = eligible_routes(allowed)
     if mode == "Offline" or not eligible:
         return LOCAL
     if len(eligible) == 1:
@@ -510,6 +524,9 @@ def run(mode, route, context, *, model="Auto", effort="Auto", on_text=None):
         raise ValueError("Offline tasks cannot contact a provider.")
     kind, *identity = _configured()[route]
     try:
+        if kind == "codex":
+            from . import codex_session
+            return codex_session.run(context, wire_model, wire_effort or "Auto", account=identity[0])
         adapter = {"openai": _openai, "vertex": _vertex, "gemini": _gemini_key}[kind]
         options = dict(model=wire_model, effort=wire_effort, explicit=model != "Auto" or effort != "Auto")
         if kind == "vertex" and on_text is not None:
