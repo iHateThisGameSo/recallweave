@@ -279,7 +279,95 @@ def _invoke(argv, body, *, env=None, pass_fds=()):
     return result.stdout.decode()
 
 
-def _curl_with_custodian(command, env, url, headers, body):
+def _vertex_events(stream):
+    # curl includes response headers. Never publish a redirect/error body as text.
+    remaining = 65536
+    while True:
+        line = stream.readline(remaining + 1)
+        remaining -= len(line)
+        match = re.fullmatch(rb"HTTP/[\d.]+ (\d{3})(?: [^\r\n]*)?\r?\n", line)
+        if not match:
+            raise ValueError("Invalid Vertex HTTP response.")
+        code = int(match[1])
+        content_type = b""
+        while remaining > 0:
+            line = stream.readline(remaining + 1)
+            remaining -= len(line)
+            if line in (b"\r\n", b"\n"):
+                break
+            if not line:
+                raise ValueError("Incomplete Vertex response headers.")
+            name, _, value = line.partition(b":")
+            if name.lower() == b"content-type":
+                content_type = value.strip().split(b";")[0].strip().lower()
+        if remaining <= 0:
+            raise ValueError("Oversized Vertex response headers.")
+        if 100 <= code < 200:
+            continue
+        if code != 200 or content_type != b"text/event-stream":
+            raise ValueError("Vertex did not accept the streaming request.")
+        break
+    remaining = 2 * 1024 * 1024
+    data = []
+    while True:
+        line = stream.readline(remaining + 1)
+        if not line:
+            if data:
+                raise ValueError("Vertex stream ended inside an event.")
+            return
+        remaining -= len(line)
+        if remaining < 0:
+            raise ValueError("Vertex stream exceeded the response limit.")
+        line = line.rstrip(b"\r\n")
+        if not line and data:
+            yield json.loads(b"\n".join(data))
+            data.clear()
+        elif line.startswith(b"data:"):
+            data.append(line[5:].removeprefix(b" "))
+
+
+def _read_vertex_stream(stream, model, on_text):
+    confirmed, stopped = False, False
+    chunks = []
+    for frame in _vertex_events(stream):
+        if "modelVersion" in frame:
+            _confirm_model(model, frame["modelVersion"], True)
+            confirmed = True
+        for candidate in frame.get("candidates", []):
+            if candidate.get("index", 0) != 0 or candidate.get("finishReason") not in (None, "STOP"):
+                raise ValueError("Vertex did not confirm completion.")
+            for part in candidate.get("content", {}).get("parts", []):
+                text = part.get("text")
+                if not text or part.get("thought"):
+                    continue
+                if not confirmed or stopped or not isinstance(text, str):
+                    raise ValueError("Unexpected Vertex streaming frame.")
+                chunks.append(text)
+                on_text(text)
+            if candidate.get("finishReason") == "STOP":
+                stopped = True
+    if not stopped or not chunks:
+        raise ValueError("Vertex stream ended before confirming completion.")
+    return "".join(chunks)
+
+
+def _invoke_stream(argv, body, fd, reader):
+    with subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                          cwd="/", env=_env(), pass_fds=(fd,)) as transfer:
+        try:
+            transfer.stdin.write(json.dumps(body).encode())
+            transfer.stdin.close()
+            answer = reader(transfer.stdout)
+            if transfer.wait(timeout=3):
+                raise ValueError("Vertex streaming transfer did not complete.")
+            return answer
+        finally:
+            if transfer.poll() is None:
+                transfer.kill()
+            transfer.wait()
+
+
+def _curl_with_custodian(command, env, url, headers, body, *, stream_reader=None):
     """Pipe the credential between two trusted clients. Python never reads it."""
     try:
         auth = subprocess.Popen(command, cwd="/", env=env, stdin=subprocess.DEVNULL,
@@ -303,6 +391,9 @@ def _curl_with_custodian(command, env, url, headers, body):
                "--header", "Content-Type: application/json"]
         for header in headers:
             cmd += ["--header", header]
+        if stream_reader is not None:
+            cmd += ["--include", "--no-buffer", "--header", "Expect:", "--data-binary", "@-", url]
+            return _invoke_stream(cmd, body, fd, stream_reader)
         cmd += ["--data-binary", "@-", "--write-out", "\n%{http_code}", url]
         result, _, status = _invoke(cmd, json.dumps(body), pass_fds=(fd,)).rpartition("\n")
         if status != "200":
@@ -366,7 +457,7 @@ def _gemini_key(profile, context, *, model, effort, explicit):
     return response["text"]
 
 
-def _vertex(account, project, context, *, model, effort, explicit):
+def _vertex(account, project, context, *, model, effort, explicit, on_text=None):
     # NONE is gcloud's reserved empty configuration. The named account still uses
     # its normal credential store, without inheriting active impersonation or ADC.
     env = dict(_env(), CLOUDSDK_ACTIVE_CONFIG_NAME="NONE", CLOUDSDK_CORE_DISABLE_PROMPTS="1",
@@ -377,8 +468,13 @@ def _vertex(account, project, context, *, model, effort, explicit):
         body["generationConfig"]["thinkingConfig"] = {"thinkingLevel": effort}
     url = (f"https://{VERTEX_HOST}/v1/projects/{project}/locations/global/"
            f"publishers/google/models/{model}:generateContent")
-    result = _curl_with_custodian(["/usr/bin/gcloud", "auth", "print-access-token", account,
-                                   "--quiet"], env, url, [f"X-Goog-User-Project: {project}"], body)
+    auth = ["/usr/bin/gcloud", "auth", "print-access-token", account, "--quiet"]
+    headers = [f"X-Goog-User-Project: {project}"]
+    if on_text is not None:
+        stream_url = url.removesuffix(":generateContent") + ":streamGenerateContent?alt=sse"
+        return _curl_with_custodian(auth, env, stream_url, headers, body,
+                                   stream_reader=lambda source: _read_vertex_stream(source, model, on_text))
+    result = _curl_with_custodian(auth, env, url, headers, body)
     candidates = result.get("candidates", [])
     if not candidates or candidates[0].get("finishReason") != "STOP":
         raise ValueError("Google did not confirm completion.")
@@ -387,7 +483,7 @@ def _vertex(account, project, context, *, model, effort, explicit):
                      if "text" in p and not p.get("thought"))
 
 
-def run(mode, route, context, *, model="Auto", effort="Auto"):
+def run(mode, route, context, *, model="Auto", effort="Auto", on_text=None):
     if mode not in MODES or route == "Auto" or route not in routes():
         raise ValueError("Prepare a briefing for a currently configured destination.")
     if not isinstance(context, str) or len(context.encode()) > LIMIT:
@@ -415,10 +511,12 @@ def run(mode, route, context, *, model="Auto", effort="Auto"):
     kind, *identity = _configured()[route]
     try:
         adapter = {"openai": _openai, "vertex": _vertex, "gemini": _gemini_key}[kind]
-        result = adapter(*identity, context, model=wire_model, effort=wire_effort,
-                         explicit=model != "Auto" or effort != "Auto")
+        options = dict(model=wire_model, effort=wire_effort, explicit=model != "Auto" or effort != "Auto")
+        if kind == "vertex" and on_text is not None:
+            options["on_text"] = on_text
+        result = adapter(*identity, context, **options)
         if not result.strip():
             raise ValueError("The provider returned no answer text.")
         return result
-    except (KeyError, TypeError, IndexError, UnicodeError, json.JSONDecodeError) as exc:
+    except (KeyError, TypeError, IndexError, AttributeError, UnicodeError, json.JSONDecodeError) as exc:
         raise ValueError("The provider returned an unreadable response. Delivery may be uncertain.") from exc
