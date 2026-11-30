@@ -180,7 +180,7 @@ def _is_public(row):
 
 
 def prepare(mode, route, question, memories, *, allowed_routes=(), private_memories=(), stale_drafts=(),
-            attachments=(), history=()):
+            attachments=(), history=(), project_text=None):
     route = resolve_route(mode, route, question, allowed_routes)
     memories = list(memories)
     remote = route != LOCAL
@@ -197,6 +197,8 @@ def prepare(mode, route, question, memories, *, allowed_routes=(), private_memor
                 for term in sorted(banned, key=len, reverse=True)]
 
     def project(text):
+        if project_text is not None:
+            return project_text(str(text))
         text = _normalize(text)
         for pattern in patterns:
             text = pattern.sub("[private]", text)

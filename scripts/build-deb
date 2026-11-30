@@ -8,6 +8,7 @@ stage=$(mktemp -d)
 trap 'rm -rf -- "$stage"' EXIT
 mkdir -p "$stage/DEBIAN" "$stage/usr/bin" "$stage/usr/share/applications" \
     "$stage/usr/lib/recallweave/recallweave" "$stage/usr/share/doc/recallweave"
+install -D -m755 packaging/recallweave-gemini "$stage/usr/libexec/recallweave/gemini"
 install -m644 packaging/control "$stage/DEBIAN/control"
 install -m755 packaging/recallweave "$stage/usr/bin/"
 install -m644 packaging/recallweave.desktop "$stage/usr/share/applications/"
@@ -18,4 +19,4 @@ mkdir -p "$stage/usr/share/doc/recallweave/docs"
 install -m644 docs/*.md "$stage/usr/share/doc/recallweave/docs/"
 chmod 755 "$stage"
 export SOURCE_DATE_EPOCH=1764547200
-dpkg-deb -Zxz --root-owner-group --build "$stage" "$output/recallweave_0.2.0_all.deb"
+dpkg-deb -Zxz --root-owner-group --build "$stage" "$output/recallweave_0.2.1_all.deb"

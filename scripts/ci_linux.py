@@ -84,6 +84,7 @@ def sha(path):
 def inspect_package(package, root):
     files = {
         "usr/bin/recallweave": root / "packaging/recallweave",
+        "usr/libexec/recallweave/gemini": root / "packaging/recallweave-gemini",
         "usr/share/applications/recallweave.desktop": root / "packaging/recallweave.desktop",
         "usr/share/doc/recallweave/copyright": root / "LICENSE",
         "usr/share/doc/recallweave/README.md": root / "README.md",
@@ -104,7 +105,7 @@ def inspect_package(package, root):
                     require(name in directories and member.mode == 0o755, "Unexpected package directory")
                     continue
                 require(name not in seen and name in expected and member.isfile(), "Unexpected package file")
-                require(member.mode == (0o755 if name == "usr/bin/recallweave" else 0o644),
+                require(member.mode == (0o755 if name in ("usr/bin/recallweave", "usr/libexec/recallweave/gemini") else 0o644),
                         "Unexpected package file permissions")
                 require(archive.extractfile(member).read() == expected[name].read_bytes(),
                         f"Package file differs from source: {name}")

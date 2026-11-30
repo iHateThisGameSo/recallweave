@@ -22,6 +22,12 @@ def main():
         return 2
     request = json.load(sys.stdin)
     try:
+        if request.get("operation") == "chat":
+            from .orchestrator import run
+            def emit(event):
+                print(json.dumps(event, ensure_ascii=False), flush=True)
+            emit({"answer": run(request, emit)})
+            return 0
         if request["mode"] == "Offline":
             from .isolation import offline_worker
             offline_worker()

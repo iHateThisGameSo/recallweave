@@ -11,7 +11,7 @@ from gi.repository import Gdk, Gio, GLib, Pango
 from .chat_widgets import action, mark, reading_label, style
 from .attachments import read_attachment, TEXT_LIMIT
 from .widgets import Gtk, button, column, content, dialog, field, import_source, label, row, scroll, show_text, textview
-from . import accounts, providers
+from . import accounts, connections, ollama, providers
 from .runtime import Dispatcher, open_profile
 from .store import Store
 
@@ -21,6 +21,9 @@ class Desktop(Gtk.Window):
         super().__init__(title="RecallWeave")
         self.folder = folder
         accounts.load(folder)
+        local_model = folder / "local-model"
+        if local_model.is_file():
+            os.environ["RECALLWEAVE_LOCAL_MODEL"] = local_model.read_text().strip()
         self.store = Store(folder / "projects.sqlite3")
         self.dispatch = Dispatcher(self.store, GLib.idle_add)
         self.project_id = self.chat_id = None
@@ -29,9 +32,12 @@ class Desktop(Gtk.Window):
         self.attachment_errors = {}
         self.drafts = {}
         self.narrow = False
+        self.live_text = {}
         self.set_default_size(1040, 720)
         self.connect("delete-event", self.close_desktop)
-        style()
+        theme_path = folder / "theme"
+        self.dark = not theme_path.exists() or theme_path.read_text().strip() != "light"
+        self.stylesheet = style(self.dark)
         shell = Gtk.Box()
         shell.set_name("desk")
         self.add(shell)
@@ -67,7 +73,7 @@ class Desktop(Gtk.Window):
         rail_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         rail_scroll.add(self.chat_list)
         nav.pack_start(rail_scroll, True, True, 0)
-        nav.pack_end(action("preferences-system-symbolic", "Accounts", self.configure_accounts, "Accounts"), False, False, 0)
+        nav.pack_end(action("preferences-system-symbolic", "Settings", self.configure_accounts, "Settings"), False, False, 0)
         self.main_panel = column(0)
         shell.pack_start(self.main_panel, True, True, 0)
         self.build_chat()
@@ -104,7 +110,6 @@ class Desktop(Gtk.Window):
         self.chat_title.set_name("chat-title")
         self.chat_title.set_ellipsize(Pango.EllipsizeMode.END)
         bar.pack_start(self.chat_title, True, True, 0)
-        bar.pack_end(action("accessories-dictionary-symbolic", "Project memory", self.open_library, "Memory"), False, False, 0)
         self.stage = Gtk.Stack()
         self.main_panel.pack_start(self.stage, True, True, 0)
         empty = column(10)
@@ -114,9 +119,6 @@ class Desktop(Gtk.Window):
         welcome = label("What are we working on?")
         welcome.set_name("empty-title")
         empty.add(welcome)
-        self.connect_account = action("network-server-symbolic", "Connect an account", self.configure_accounts, "Connect an account")
-        self.connect_account.set_halign(Gtk.Align.CENTER)
-        empty.add(self.connect_account)
         self.stage.add_named(empty, "empty")
         self.stream = Gtk.ScrolledWindow()
         self.stream.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
@@ -179,8 +181,6 @@ class Desktop(Gtk.Window):
                            ("Reasoning effort", self.effort), ("Privacy mode", self.mode)):
             field(options, key, combo)
             self.compact_combo(combo, 34)
-        options.add(button("Auto _routes…", self.configure_routes))
-        options.add(button("Provider _accounts…", self.configure_accounts))
         settings.add(options)
         options.show_all()
         self.model_btn.set_popover(settings)
@@ -228,12 +228,9 @@ class Desktop(Gtk.Window):
         self.rail.set_visible(not self.rail.get_visible())
 
     def fill_routes(self):
-        connected = len(providers.routes()) > 2
-        self.connect_account.set_no_show_all(connected)
-        self.connect_account.set_visible(not connected)
         self.route.remove_all()
         for name in providers.routes():
-            self.route.append(name, name)
+            self.route.append(name, "Ollama · " + ollama.model_name() if name == providers.LOCAL else name)
         self.route.set_active_id("Auto")
 
     def route_changed(self, *_):
@@ -269,7 +266,7 @@ class Desktop(Gtk.Window):
                 selection.append(effort.title())
             if route == "Auto" and (privacy == "Offline" or self.project_id and not
                     set(self.allowed_routes()).intersection(providers.routes())):
-                selection.append("On device")
+                selection.append(ollama.model_name())
             else:
                 selection.append(privacy)
             self.model_btn.set_label("  ·  ".join(selection) + "  ▾")
@@ -352,7 +349,74 @@ class Desktop(Gtk.Window):
         self.status.set_visible(bool(message))
 
     def configure_accounts(self):
-        popup, body = dialog(self, "Provider accounts", "_Save")
+        popup, container = dialog(self, "Settings", "_Save")
+        popup.set_default_size(570, 470)
+        tabs = Gtk.Notebook()
+        container.pack_start(tabs, True, True, 0)
+
+        def tab(name):
+            pane = column(10)
+            pane.set_border_width(16)
+            tabs.append_page(pane, label(name))
+            return pane
+
+        appearance = tab("Appearance")
+        theme = Gtk.ComboBoxText()
+        theme.append("dark", "Dark")
+        theme.append("light", "Light")
+        theme.set_active_id("dark" if self.dark else "light")
+        field(appearance, "_Theme", theme)
+        conn_tab = tab("Connections")
+        bind = {}
+        closing = False
+        def check_connection(identity, status_label, widget):
+            widget.set_sensitive(False)
+            status_label.set_text("Testing…")
+            def update(message):
+                if not closing:
+                    status_label.set_text(message)
+                    widget.set_sensitive(True)
+                return False
+            def test():
+                try:
+                    message = connections.probe(identity)
+                except (ValueError, OSError) as error:
+                    message = str(error)
+                GLib.idle_add(update, message)
+            Thread(target=test, daemon=True).start()
+        for item in connections.status():
+            line = Gtk.Box(spacing=8)
+            identity = item["id"]
+            if identity in connections.SERVICES:
+                _, key, _, _ = connections.SERVICES[identity]
+                control = Gtk.CheckButton(label=item["name"])
+                control.set_active(os.getenv(accounts.SELECTORS[key]) == accounts.REFERENCES[key])
+                control.set_sensitive(key != "ollama")
+                if key == "ollama":
+                    control.set_active(True)
+                bind[key] = control
+            else:
+                control = label(item["name"])
+            line.pack_start(control, True, True, 0)
+            state = label(item["state"])
+            state.set_line_wrap(True)
+            state.set_max_width_chars(40)
+            state.set_tooltip_text(item["detail"])
+            line.add(state)
+            check = Gtk.Button(label="Test")
+            check.get_accessible().set_name("Test " + item["name"])
+            check.connect("clicked", lambda b, i=identity, st=state: check_connection(i, st, b))
+            line.add(check)
+            conn_tab.add(line)
+        local = Gtk.ComboBoxText()
+        for name in dict.fromkeys([ollama.model_name(), ollama.DEFAULT_MODEL, "gemma4-e4b-16k"]):
+            local.append(name, name)
+        local.set_active_id(ollama.model_name())
+        field(conn_tab, "Local _model", local)
+        advanced = Gtk.Expander(label="Account selectors")
+        body = column(6)
+        advanced.add(body)
+        conn_tab.add(advanced)
         fields = {}
         for key, title in (("openai_project", "OpenAI _project (Linux keyring)"),
                            ("google_account", "Google _account (gcloud)"),
@@ -361,23 +425,54 @@ class Desktop(Gtk.Window):
             entry.set_text(os.getenv(accounts.SELECTORS[key], ""))
             field(body, title, entry)
             fields[key] = entry
-        broker = Gtk.CheckButton(label="Use installed OpenAI broker (llm-openai)")
-        broker.set_active(os.getenv(accounts.SELECTORS["broker"]) == "llm-openai")
-        body.pack_start(broker, False, False, 0)
-        warning = label("Enter account and project names. Credentials stay in your keyring or provider CLI.")
+        warning = label("")
         warning.set_line_wrap(True)
-        body.pack_start(warning, False, False, 0)
+        container.pack_start(warning, False, False, 0)
+        routing = tab("Routing")
+        routing.add(button("_Allowed destinations for Auto…", self.configure_routes))
+        privacy = tab("Privacy")
+        protected = self.privacy_settings()
+        privacy_rows = []
+        for route in providers.routes():
+            if route not in ("Auto", providers.LOCAL):
+                option = Gtk.CheckButton(label="Mask contextual names · " + route.split(" · ")[0])
+                option.set_tooltip_text(route)
+                option.set_active(route in protected)
+                privacy.pack_start(option, False, False, 0)
+                privacy_rows.append((route, option))
+        if not privacy_rows:
+            privacy.add(label("Connect a destination to set its privacy preferences."))
+        memory = tab("Memory")
+        memory.add(button("Project memory", self.open_library))
         popup.show_all()
         while popup.run() == Gtk.ResponseType.OK:
             values = {k: entry.get_text().strip() for k, entry in fields.items()}
-            values["broker"] = "llm-openai" if broker.get_active() else ""
+            values.update({k: accounts.REFERENCES[k] if ctrl.get_active() else "" for k, ctrl in bind.items()})
             try:
                 accounts.save(self.folder, values)
+                local_name = local.get_active_id()
+                (self.folder / "local-model").write_text(local_name)
+                os.environ["RECALLWEAVE_LOCAL_MODEL"] = local_name
+                policy = self.folder / f"privacy-{self.project_id}.json"
+                pending = policy.with_suffix(".tmp")
+                pending.write_text(json.dumps([r for r, o in privacy_rows if o.get_active()]))
+                pending.replace(policy)
+                choice = theme.get_active_id()
+                temporary = self.folder / "theme.tmp"
+                temporary.write_text(choice)
+                temporary.replace(self.folder / "theme")
+                self.dark = choice == "dark"
+                self.stylesheet = style(self.dark, self.stylesheet)
             except (ValueError, OSError) as error:
                 warning.set_text(str(error))
                 continue
+            previous = [c.get_active_id() for c in (self.route, self.model, self.effort)]
             self.fill_routes()
+            for combo, value in zip((self.route, self.model, self.effort), previous):
+                if value:
+                    combo.set_active_id(value)
             break
+        closing = True
         popup.destroy()
 
     def route_settings(self):
@@ -553,6 +648,7 @@ class Desktop(Gtk.Window):
     def draw_timeline(self):
         for child in self.timeline.get_children():
             self.timeline.remove(child)
+        self.live_turn = None
         for turn in self.turns:
             question = reading_label(turn["question"], "draft-text")
             question.set_halign(Gtk.Align.END)
@@ -567,7 +663,7 @@ class Desktop(Gtk.Window):
                 names.set_halign(Gtk.Align.END)
                 self.timeline.pack_start(names, False, False, 0)
             reply = column(6)
-            speaker = turn["route"].split(" · ")[0]
+            speaker = "Ollama" if turn["route"] == providers.LOCAL else turn["route"].split(" · ")[0]
             if turn.get("model") and turn["model"] != "Auto":
                 speaker += " · " + turn["model"]
             if turn.get("effort") and turn["effort"] != "Auto":
@@ -578,10 +674,14 @@ class Desktop(Gtk.Window):
             if turn["stale"] and turn["status"] == "completed":
                 reply.add(label("Needs revision · a cited decision changed"))
             answer = reading_label(turn["answer"] or turn.get("reason") or "Preparing reply…", "response")
+            if turn["status"] == "pending":
+                self.live_turn, self.live_label = turn["id"], answer
+                if self.live_turn in self.live_text:
+                    answer.set_text(self.live_text[self.live_turn])
             answer.get_accessible().set_name("Assistant reply")
             reply.add(answer)
             detail = action("dialog-information-symbolic", "View context and sources",
-                            lambda t=turn: self.turn_details(t), "Context & sources")
+                            lambda t=turn: self.turn_details(t))
             detail.set_halign(Gtk.Align.START)
             actions = row(detail)
             if turn["answer"]:
@@ -594,7 +694,8 @@ class Desktop(Gtk.Window):
         self.stage.set_visible_child_name("history" if self.turns else "empty")
         def bottom():
             adj = self.stream.get_vadjustment()
-            adj.set_value(max(0, adj.get_upper() - adj.get_page_size()))
+            if adj is not None:
+                adj.set_value(max(0, adj.get_upper() - adj.get_page_size()))
             return False
         GLib.idle_add(bottom)
 
@@ -678,78 +779,46 @@ class Desktop(Gtk.Window):
             break
         popup.destroy()
 
-    def prepare(self):
-        question = content(self.composer).strip()
-        if not question and self.attachments:
-            question = "Read the attached documents."
-        if not question:
-            raise ValueError("Enter a message or attach a file.")
-        mode = self.mode.get_active_id()
-        route = providers.resolve_route(mode, self.route.get_active_id(), question, self.allowed_routes())
-        external = route != providers.LOCAL
-        facts = self.store.recall(self.project_id, question, public_only=external)
-        previous = self.turns[-1] if self.turns else None
-        if previous and question.lower().strip(" .!?") in {
-                "continue", "resume", "continue the draft", "retome", "continuar", "retomar"}:
-            prior_facts = [self.store.current_version(self.project_id, mid) for mid in previous["memory_ids"]]
-            facts = list({m["id"]: m for m in [*prior_facts, *facts] if not external or not m["private"]}.values())
-        history = []
-        used = []
-        for turn in self.turns[-4:]:
-            if turn["stale"] or turn["status"] != "completed":
-                continue
-            if external and (turn["mode"] != mode or turn["route"] != route or any(
-                    self.store.memory(self.project_id, mid)["private"] for mid in turn["memory_ids"])):
-                continue
-            try:
-                prior = json.loads(turn["context"])
-            except (ValueError, TypeError):
-                prior = {}
-            if not isinstance(prior, dict):
-                prior = {}
-            if external and not isinstance(prior.get("task"), str):
-                continue
-            history.append({"question": prior.get("task", turn["question"]), "answer": turn["answer"],
-                            "attachments": prior.get("attachments", [])})
-            used.extend(turn["memory_ids"])
-        stale = sorted({tid for fact in facts for tid in self.store.stale_turn_ids(self.project_id, fact["id"])})
-        packet = providers.prepare(mode, route, question, facts, stale_drafts=stale, history=history,
-                                   attachments=self.attachments, private_memories=self.store.private_memories(self.project_id))
-        packet["memory_ids"] = list(dict.fromkeys([*packet["memory_ids"], *used]))
-        packet = providers.apply_model(packet, self.model.get_active_id(), self.effort.get_active_id())
-        return question, mode, packet
+    def privacy_settings(self):
+        path = self.folder / f"privacy-{self.project_id}.json"
+        if not path.exists():
+            return []
+        data = json.loads(path.read_text())
+        if not isinstance(data, list) or not all(isinstance(s, str) for s in data):
+            raise ValueError("Check the destination privacy settings.")
+        return data
 
     def send_message(self):
         if self.loading_chat == self.chat_id or self.dispatch.active:
             return
-        try:
-            question, mode, packet = self.prepare()
-            if packet["route"] != providers.LOCAL and not self.confirm_remote(mode, packet):
+        question = content(self.composer)
+        if not question.strip():
+            if not self.attachments:
                 return
-            self.dispatch.start(self.project_id, question, mode, packet, self.refresh, chat_id=self.chat_id)
+            question = "Read the attached documents."
+        try:
+            request = dict(project=self.project_id, chat=self.chat_id, database=str(self.folder / "projects.sqlite3"),
+                           question=question, attachments=self.attachments.copy(), mode=self.mode.get_active_id(),
+                           selected=self.route.get_active_id(), model=self.model.get_active_id(),
+                           effort=self.effort.get_active_id(), allowed=self.allowed_routes(),
+                           protect_contextual=self.privacy_settings())
+            self.live_text.clear()
+            if request["mode"] == "Offline" and request["selected"] not in ("Auto", providers.LOCAL):
+                raise ValueError("Choose the local model or Auto for Offline.")
+            self.dispatch.chat(request, self.refresh, self.show_progress)
             self.composer.get_buffer().set_text("")
             self.attachments = []
             self.refresh()
         except (ValueError, RuntimeError, OSError) as error:
             self.notice(str(error))
 
-    def confirm_remote(self, mode, packet):
-        popup, body = dialog(self, "Review message", "_Send")
-        destination = packet["route"].rsplit(" · ", 1)[0]
-        for value in (f'{mode} · {destination}', packet.get("effective_model"), packet.get("effective_effort"),
-                      packet["coverage"]):
-            if value:
-                item = label(value)
-                item.set_line_wrap(True)
-                body.pack_start(item, False, False, 0)
-        view = textview("Prepared context")
-        view.get_buffer().set_text(packet["context"])
-        body.pack_start(scroll(view, 200), True, True, 0)
-        popup.set_default_size(640, 350)
-        popup.show_all()
-        accepted = popup.run() == Gtk.ResponseType.OK
-        popup.destroy()
-        return accepted
+    def show_progress(self, turn, event):
+        if event.get("ready"):
+            self.refresh()
+        elif "text" in event:
+            self.live_text[turn] = self.live_text.get(turn, "") + event["text"]
+            if getattr(self, "live_turn", None) == turn:
+                self.live_label.set_text(self.live_text[turn])
 
     def cancel_reply(self):
         self.dispatch.cancel()

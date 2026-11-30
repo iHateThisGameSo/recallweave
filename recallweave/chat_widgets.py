@@ -33,11 +33,35 @@ STYLE = b"""
 """
 
 
-def style():
+DARK_STYLE = b"""
+#desk, #desk viewport { background: #202122; color: #eceeed; }
+#rail, #rail viewport { background: #171919; border-color: #323534; }
+#rail row, #desk .flat, #rail .flat { color: #d9dfdb; }
+#rail row:hover, #desk .flat:hover, #rail .flat:hover { background: #313533; }
+#rail row:selected { background: #333e38; color: #eefaf2; }
+#brand, #chat-title, #empty-title, #response { color: #edf0ed; }
+#new-chat, #rail combobox button { background: #242826; color: #e3e9e5; border-color: #424943; }
+#toolbar { border-color: #333635; }
+#eyebrow, #speaker, #composer-card #placeholder { color: #adb7b0; }
+#composer-card { background: #2a2d2b; border-color: #49504b; }
+#composer-card textview, #composer-card textview text { background: #2a2d2b; color: #eff2ef; caret-color: #a2dbb7; }
+#send { background: #a6dcbb; color: #172e20; }
+#draft-text, #chip { background: #353c38; color: #ebf0ed; border-color: #48534b; }
+#status { color: #dfc5a6; }
+#desk button:focus, #rail button:focus { outline-color: #a6dcbb; }
+"""
+
+
+def style(dark=True, previous=None):
+    Gtk.Settings.get_default().set_property("gtk-application-prefer-dark-theme", dark)
+    screen = Gdk.Screen.get_default()
+    if previous:
+        Gtk.StyleContext.remove_provider_for_screen(screen, previous)
     provider = Gtk.CssProvider()
-    provider.load_from_data(STYLE)
+    provider.load_from_data(STYLE + (DARK_STYLE if dark else b""))
     Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), provider,
                                              Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+    return provider
 
 
 def mark(size):
@@ -47,7 +71,8 @@ def mark(size):
     def draw(widget, ctx):
         ctx.translate(widget.get_allocated_width()/2, widget.get_allocated_height()/2)
         ctx.scale(size/44, size/44)
-        ctx.set_source_rgb(.17, .38, .28)
+        color = widget.get_style_context().get_color(Gtk.StateFlags.NORMAL)
+        ctx.set_source_rgb(color.red, color.green, color.blue)
         ctx.set_line_width(2.4)
         for index in range(3):
             ctx.save()
