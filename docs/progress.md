@@ -46,3 +46,7 @@ An Ubuntu GTK acceptance run saved the initial 14 August decision in chat, corre
 ## Privacy classification, 0.2.2
 
 In an installed 0.2.1 session, an ordinary word in a repeat request was returned as [private]. The planner schema now permits the free level. An ungrounded local-only annotation keeps the original off the wire using a request-scoped alias, even in Authorized mode, so replies can quote the word. Explicit project restrictions and recognized credentials keep their existing handling.
+
+### Project model roles (0.2.3)
+
+Settings → Models exposes a champion, eligible contenders and a task preference for each connected destination. Preferences are scoped to a project. The preselected OpenAI champion is GPT-6.2 Sol and the Vertex champion is Gemini 4 Argon. Existing per-project Auto permissions are preserved. The local planner reads model roles and task preferences before selecting a responder. The reply header records its selection.

@@ -11,7 +11,7 @@ from gi.repository import Gdk, Gio, GLib, Pango
 from .chat_widgets import action, mark, reading_label, style
 from .attachments import read_attachment, TEXT_LIMIT
 from .widgets import Gtk, button, column, content, dialog, field, import_source, label, row, scroll, show_text, textview
-from . import accounts, connections, ollama, providers
+from . import accounts, connections, model_roles, model_settings, ollama, providers
 from .runtime import Dispatcher, open_profile
 from .store import Store
 
@@ -230,7 +230,7 @@ class Desktop(Gtk.Window):
     def fill_routes(self):
         self.route.remove_all()
         for name in providers.routes():
-            self.route.append(name, "Ollama · " + ollama.model_name() if name == providers.LOCAL else name)
+            self.route.append(name, "Ollama · " + ollama.model_name() if name == providers.LOCAL else model_settings.destination_name(name))
         self.route.set_active_id("Auto")
 
     def route_changed(self, *_):
@@ -239,8 +239,13 @@ class Desktop(Gtk.Window):
             return
         options = providers.model_options(route)
         self.model.remove_all()
+        champion = None
+        if route not in ("Auto", providers.LOCAL):
+            roles = model_settings.load(self.folder, self.project_id)
+            champion = model_roles.resolve(route, roles)["champion"]
         for name in options["models"]:
-            self.model.append(name, name)
+            caption = f"Auto · {champion}" if name == "Auto" and champion else name
+            self.model.append(name, caption)
         self.model.set_active(0)
         self.model.set_sensitive(len(options["models"]) > 1)
 
@@ -352,6 +357,7 @@ class Desktop(Gtk.Window):
         popup, container = dialog(self, "Settings", "_Save")
         popup.set_default_size(570, 470)
         tabs = Gtk.Notebook()
+        tabs.set_scrollable(True)
         container.pack_start(tabs, True, True, 0)
 
         def tab(name):
@@ -430,6 +436,7 @@ class Desktop(Gtk.Window):
         container.pack_start(warning, False, False, 0)
         routing = tab("Routing")
         routing.add(button("_Allowed destinations for Auto…", self.configure_routes))
+        models = model_settings.ModelSettings(tab("Models"), self.folder, self.project_id)
         privacy = tab("Privacy")
         protected = self.privacy_settings()
         privacy_rows = []
@@ -449,6 +456,8 @@ class Desktop(Gtk.Window):
             values = {k: entry.get_text().strip() for k, entry in fields.items()}
             values.update({k: accounts.REFERENCES[k] if ctrl.get_active() else "" for k, ctrl in bind.items()})
             try:
+                accounts.validate(values)
+                models.save()
                 accounts.save(self.folder, values)
                 local_name = local.get_active_id()
                 (self.folder / "local-model").write_text(local_name)
@@ -491,17 +500,17 @@ class Desktop(Gtk.Window):
         options = []
         for name in providers.routes():
             if name not in ("Auto", providers.LOCAL):
-                option = Gtk.CheckButton(label=name)
+                option = Gtk.CheckButton(label=model_settings.destination_name(name))
                 option.set_active(name in current)
                 body.pack_start(option, False, False, 0)
-                options.append(option)
+                options.append((name, option))
         if not options:
             body.pack_start(label("No external accounts configured."), False, False, 0)
         popup.show_all()
         if popup.run() == Gtk.ResponseType.OK:
             path = self.route_settings()
             temp = path.with_suffix(".tmp")
-            temp.write_text(json.dumps([o.get_label() for o in options if o.get_active()]))
+            temp.write_text(json.dumps([name for name, option in options if option.get_active()]))
             temp.replace(path)
             self.model_caption()
         popup.destroy()
@@ -801,7 +810,10 @@ class Desktop(Gtk.Window):
                            question=question, attachments=self.attachments.copy(), mode=self.mode.get_active_id(),
                            selected=self.route.get_active_id(), model=self.model.get_active_id(),
                            effort=self.effort.get_active_id(), allowed=self.allowed_routes(),
+                           model_roles=model_settings.load(self.folder, self.project_id),
                            protect_contextual=self.privacy_settings())
+            if request["model"] == "Auto" and request["selected"] not in ("Auto", providers.LOCAL):
+                request["model"] = model_roles.resolve(request["selected"], request["model_roles"])["champion"]
             self.live_text.clear()
             if request["mode"] == "Offline" and request["selected"] not in ("Auto", providers.LOCAL):
                 raise ValueError("Choose the local model or Auto for Offline.")
