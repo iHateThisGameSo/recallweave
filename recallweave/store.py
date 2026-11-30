@@ -197,7 +197,7 @@ class Store:
             self.check_chat(project_id, chat_id)
             key = (project_id, chat_id, destination, kind, literal)
             row = db.execute("""SELECT alias FROM aliases WHERE project_id=? AND chat_id=?
-                AND destination=? AND kind=? AND literal=?""", key).fetchone()
+                AND destination=? AND literal=? ORDER BY rowid LIMIT 1""", (project_id, chat_id, destination, literal)).fetchone()
             if row:
                 return row[0]
             alias = f"[RW_{kind}_{secrets.token_hex(12)}]"

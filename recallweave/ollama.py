@@ -25,6 +25,25 @@ def connection():
     return conn
 
 
+def verify_local_model():
+    """Reject remote-backed Ollama tags before sending conversation content."""
+    conn = connection()
+    try:
+        conn.request("POST", "/api/show", json.dumps({"model": model_name()}), HEADERS)
+        response = conn.getresponse()
+        raw = response.read(2 * 1024 * 1024 + 1)
+        if response.status != 200 or len(raw) > 2 * 1024 * 1024:
+            raise ValueError("The selected Ollama model is not installed locally.")
+        data = json.loads(raw)
+        if (data.get("remote_model") or data.get("remote_host") or
+                not data.get("details", {}).get("format") or not data.get("model_info")):
+            raise ValueError("Select an installed on-device model. Remote-backed Ollama models are unavailable.")
+    except (OSError, HTTPException, KeyError, TypeError, AttributeError, json.JSONDecodeError):
+        raise ValueError("Could not verify local Ollama weights.") from None
+    finally:
+        conn.close()
+
+
 def complete(conn, messages, task, *, structured=False, on_text=None):
     body = dict(model=model_name(), messages=messages, reasoning_effort="none", temperature=0,
                 max_tokens=750 if structured else 1500, stream=bool(on_text))

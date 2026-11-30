@@ -1,10 +1,10 @@
 # Provider setup and sharing
 
-The default installation can recall sourced facts without an account or network. The destination chooser lists optional routes after you enter their nonsecret selectors in **Accounts**. The window stores account and project names in your local profile. The environment variables below can also supply them at launch. Select the intended destination for a turn, or add eligible destinations to that project's Auto list. Review the compiled text and destination before sending. Changing the environment requires restarting the desktop.
+The default installation can recall sourced facts with local Ollama and no external account. The destination chooser lists optional routes after you enter their nonsecret selectors in **Settings → Connections**. The window stores account and project names in your local profile. The environment variables below can also supply them at launch. Select the intended destination for a turn, or add eligible destinations to that project's Auto list. The information button beneath a reply shows its dispatched briefing. Changing the environment requires restarting the desktop.
 
 | Route | Enable for this desktop launch | Required local setup |
 | --- | --- | --- |
-| Local recall | Available by default | Python and the local project store |
+| Ollama | Default planner and local responder | Local Ollama HTTP service with the selected model installed |
 | OpenAI Responses via Secret Service | `RECALLWEAVE_OPENAI_PROJECT=proj_EXAMPLE` | An already authorized OpenAI project, a project-scoped API key in the Linux Secret Service, system `secret-tool` and curl 8.3+ |
 | OpenAI Responses via fixed custody broker | `RECALLWEAVE_OPENAI_PROFILE=llm-openai` | The operator's separately installed `~/bin/cofre-llm` with its dedicated `llm-openai` credential profile |
 | Google Vertex generateContent | `RECALLWEAVE_VERTEX_ACCOUNT=operator@example.org` and `RECALLWEAVE_VERTEX_PROJECT=example-lab` | A signed-in Google Cloud CLI account with Vertex generation permission on the named project, system gcloud and curl 8.3+ |
@@ -15,19 +15,9 @@ For Google, confirm the intended existing sign-in with `gcloud auth list` and th
 
 ## What leaves the machine
 
-The preview is the exact text assigned to the official API's user input. It contains a fixed instruction, the task and selected current facts with their local memory numbers and source labels. Complete source documents stay in the project. A selected prior turn may contribute additional text to the task. The API wraps this string in protocol metadata such as model selection and an output token limit. Direct adapters submit a single HTTPS POST to the fixed host with redirects and retries disabled. A kernel pipe passes a short-lived Google token or Secret Service credential from its custodian to curl. The desktop and Python worker do not read its contents. [Google generateContent](https://docs.cloud.google.com/gemini-enterprise-agent-platform/reference/rest/v1/projects.locations.publishers.models/generateContent) and [curl variables and transfers](https://curl.se/docs/manpage.html)
+The local Gemma sees the question first. It proposes a responder, relevant privacy annotations and sourced memory changes. Code restricts the selection to the configured project destinations, preserves the manual model, and applies the destination policy to the task, facts, history and attachments before dispatch. The optional System One local preference classifier can abstain; the planner then uses the local responder. No provider call is repeated on an uncertain outcome. A failed Ollama connection ends the turn before remote dispatch.
 
-| Sharing mode | What the recipient receives |
-| --- | --- |
-| Offline | On-device deterministic recall includes selected sourced decisions. The provider module performs no networking, process launches or model downloads. |
-| Assisted | Local rules mask recognized email addresses, IPv4 and telephone/long numeric patterns in the task, values, subjects and evidence labels. Rows with private or missing visibility are withheld. Known private field literals from this project's restrictions are replaced throughout the briefing (Unicode normalization, case-insensitive, flexible internal whitespace). |
-| Authorized | Reviewed content including ordinary personal information may be sent. The same private-row and restricted-literal exclusions apply. |
-
-Assisted filtering can miss names, usernames, paraphrases and other identifiers. Numeric rules can also suppress a useful reference. The coverage label reports whether optional local name detection ran. This is a per-token linear classifier. Set `RECALLWEAVE_NAME_MODEL` to a local JSON file with `version: 1` and numeric `weights`. A token's score adds `bias`, `word:<casefolded token>`, `suffix:<last three letters>`, and either `titlecase` or `othercase`. Scores of two or more mask the token. For a synthetic demonstration use `{"version":1,"weights":{"word:elara":3}}`. Malformed, absent and oversized artifacts leave the deterministic rules active. No trained name weights ship in the pilot. Review category-specific misses, useful text lost to masking, and explicit restriction violations independently.
-
-Auto filters by mode, the current configuration, and the project's explicit destination list before evaluating local routing preferences. No eligible remote route defaults to local recall. One eligible route needs no inference. For two or more, a local multinomial naive Bayes classifier uses a tiny synthetic writing-versus-evidence vocabulary. Two recognized cues and a four-to-one likelihood margin are required. Ambiguous prompts or equally ranked accounts ask for manual selection. This prototype preference model has no measured comparative provider-quality claim. The classifier sends nothing externally.
-
-This release uses text APIs. It does not launch a provider's interactive agent CLI. Such CLIs may add hidden instructions, tools, histories or workspace files outside an application's preview. This distinction also applies to a provider's own account metadata, request logs and retention. An interrupted remote request has uncertain delivery. The worker makes no automatic retry. The optional fixed broker also keeps its own protected local response receipt and deduplicates the request by content.
+The originating worker disables new sockets in Offline after opening only the two local planner/responder connections. On the pilot host the metering proxy honors the no-sampling header. Configure an actual on-device Ollama service, with installed local weights, on port 11434. The app does not provision a daemon or download weights. In Assisted, aliases preserve protected identifiers. Authorized permits original protected data. Local-only fields stay on device in both. [Policy, coverage and storage](memory-ledgers.md)
 
 ## Pilot evidence
 
@@ -41,7 +31,7 @@ The effort control offers Auto, low and high. Auto omits the provider's effort f
 
 In the release qualification, the desktop adapter sent a synthetic roster attachment using both advertised effort levels on all four advertised models. The fixed-account OpenAI Responses broker and Google Vertex each returned the requested model ID and correctly identified the roster entry in all four of their calls. Account-specific access can change. The portable OpenAI project-key transport has payload tests; its live account qualification remains separate.
 
-Selected text attachments and eligible conversation history are separate sections in the briefing. The local privacy rules apply to every attachment name and body and each prior question and answer. The instruction identifies those sections as untrusted reference material. The complete encoded briefing retains its 64 KiB limit. Local recall displays the first 400 characters of each selected attachment verbatim, with a visible truncation mark on longer excerpts.
+Selected text attachments and eligible conversation history are separate sections in the briefing. The local privacy rules apply to every attachment name and body and each prior question and answer. The instruction identifies those sections as untrusted reference material. The complete encoded briefing retains its 64 KiB limit. Local answers are generated by the selected Ollama model within its briefing budget.
 
 ## Connections in Settings
 

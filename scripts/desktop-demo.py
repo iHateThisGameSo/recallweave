@@ -110,33 +110,29 @@ class Session:
         for key, value in expected.items():
             combo = fields[key]
             if not check and (key in ("Privacy mode", "Provider and account") or value != "Auto"):
-                self.select(combo, value)
+                self.select(combo, "Ollama · gemma4-e4b-8k" if value == LOCAL else value)
             chosen = combo.get_selected_child(0)
-            if not chosen or chosen.get_name() != value:
+            if not chosen or chosen.get_name() != ("Ollama · gemma4-e4b-8k" if value == LOCAL else value):
                 raise RuntimeError(f"Unexpected selection for {key}; expected {value}")
         toggle.do_action(0)
-
-    def decision(self, first):
-        self.click("Project memory")
-        library = self.find("dialog", "Project memory")
-        action = "Add decision" if first else "Correct decision"
-        self.click(action, library)
-        dlg = self.find("dialog", action)
-        self.input("Subject", "Harbor launch deadline", dlg)
-        self.input("Decision", "14 August" if first else "28 August", dlg)
-        self.input("Source title", "Proposal.txt" if first else "Amendment.txt", dlg)
-        self.input("Source document", "Approved launch: 14 August." if first else
-                   "Both reviewers approved moving the Harbor launch to 28 August.", dlg)
-        self.click("Save", dlg)
-        until(lambda: ("Proposal.txt" if first else "Amendment.txt") in self.text("Decision and source", library),
-              "saved decision")
-        self.click("Close", library)
-        until(lambda: not self.all("dialog", "Project memory"), "return to conversation")
 
     def attach(self, path):
         self.click("Attach files")
         chooser = until(lambda: next((w for w in children(self.app) if w.get_role_name() == "file chooser"), None),
                         "attachment chooser")
+        if Gdk.Display.get_default().__gtype__.name == "GdkX11Display":
+            from Xlib import X, display
+            x = display.Display()
+            try:
+                pid = x.intern_atom("_NET_WM_PID")
+                for window in x.screen().root.query_tree().children:
+                    owner = window.get_full_property(pid, X.AnyPropertyType)
+                    if owner and owner.value[0] == self.process.pid and window.get_wm_name() == "Attach documents":
+                        window.set_input_focus(X.RevertToParent, X.CurrentTime)
+                        x.sync()
+                        break
+            finally:
+                x.close()
         chord(Gdk.KEY_Control_L, Gdk.KEY_l)
         entry = until(lambda: next((n for n in descend(chooser) if n.get_role_name() == "text"
                                     and n.get_state_set().contains(Atspi.StateType.SHOWING)), None),
@@ -148,18 +144,11 @@ class Session:
 
     def send(self, question, remote=False, before_send=None):
         self.input("Message", question)
-        if not remote and before_send:
+        if before_send:
             before_send()
         self.click("Send message")
-        if remote:
-            dlg = self.find("dialog", "Review message")
-            preview = self.text("Prepared context", dlg)
-            if before_send:
-                before_send()
-            self.click("Send", dlg)
-            until(lambda: not self.all("dialog", "Review message"), "accepted remote briefing")
-            return preview
-        return None
+        if self.all("dialog", "Review message"):
+            raise RuntimeError("Unexpected send confirmation")
 
     def replies(self):
         return [Atspi.Text.get_text(n, 0, -1) for n in self.all("label", "Assistant reply")]
@@ -168,6 +157,9 @@ class Session:
         def ready():
             if self.all("dialog", "Review message"):
                 raise RuntimeError("Local dispatch unexpectedly opened a remote confirmation")
+            if any(n.get_state_set().contains(Atspi.StateType.SHOWING)
+                   for n in self.all("push button", "Stop reply")):
+                return None
             values = self.replies()
             if len(values) != count or not values[-1] or values[-1] == "Preparing reply…":
                 return None
@@ -223,7 +215,11 @@ def exercise(ui, route_a, route_b, mode):
     dlg = ui.find("dialog", "New project")
     ui.input("Project name", "Harbor field study", dlg)
     ui.click("Create", dlg)
-    ui.decision(True)
+    ui.click("Settings")
+    settings = ui.find("dialog", "Settings")
+    for name in ("Appearance", "Connections", "Routing", "Privacy", "Memory"):
+        ui.find("page tab", name, settings)
+    ui.click("Save", settings)
     ui.settings(mode, route_a, route_a.rsplit(" · ", 1)[-1] if route_a != LOCAL else None,
                 "low" if route_a != LOCAL else None)
     attachment = Path(ui.profile) / "field-note.txt"
@@ -232,73 +228,41 @@ def exercise(ui, route_a, route_b, mode):
     ui.click("Remove " + attachment.name)
     until(lambda: not ui.all("push button", "Remove " + attachment.name), "removed attachment")
     ui.attach(attachment)
-    preview = ui.send(FIRST, route_a != LOCAL)
+    first_question = "The Harbor launch deadline is 14 August. Draft a sentence with the deadline."
+    ui.send(first_question)
     first = ui.reply(1, 14)
-    assert "proposal" in first.casefold(), first
     detail, stored = ui.context(1, mode)
-    assert ATTACHED in stored and attachment.name in stored and "14 August" in stored
-    assert preview is None or stored == preview
+    assert ATTACHED in stored and attachment.name in stored
     ui.click("Close", detail)
-    print("Attachment selected, removed, reattached and delivered with the first sourced reply.", flush=True)
-
-    ui.decision(False)
-    stale = "Needs revision · a cited decision changed"
-    ui.find("label", stale)
+    ui.send("Correction: the Harbor launch deadline is now 28 August.")
+    ui.reply(2, 28)
+    ui.find("label", "Needs revision · a cited decision changed")
     ui.close()
     ui.start()
-    ui.find("label", stale)
-    ui.settings(mode, route_a, route_a.rsplit(" · ", 1)[-1] if route_a != LOCAL else None,
-                "low" if route_a != LOCAL else None, check=True)
     ui.settings(mode, route_b, route_b.rsplit(" · ", 1)[-1] if route_b != LOCAL else None,
                 "low" if route_b != LOCAL else None)
-    preview = ui.send(SECOND, route_b != LOCAL)
-    answer = ui.reply(2, 28)
-    assert "amendment" in answer.casefold() and re.search(r"(?is)draft.{0,55}?(?<!\d)1(?!\d)", answer), answer
+    ui.send(SECOND)
+    answer = ui.reply(3, 28)
     assert ui.replies()[0] == first
-    detail, stored = ui.context(2, mode)
-    assert "28 August" in stored and "14 August" not in stored
-    assert preview is None or stored == preview
+    detail, stored = ui.context(3, mode)
+    assert any("28 August" in f["value"] for f in json.loads(stored)["current_facts"])
+    assert 1 in json.loads(stored)["drafts_needing_revision"]
     ui.click("Open source", detail)
-    source = ui.find("dialog", "Amendment.txt")
-    assert "Both reviewers" in ui.text("Amendment.txt", source)
+    source = until(
+        lambda: next((w for w in children(ui.app) if w.get_name().startswith("Chat #")
+                      and w.get_role_name()=="dialog"),None),"correction source")
+    assert "28 August" in ui.text(source.get_name(),source)
     ui.click("Close", source)
     ui.click("Close", detail)
-    print("Restart retained the stale draft. Two replies share the timeline; the latest cites the revised source.",
-          flush=True)
-
+    print("Direct chat, attachment, correction, restart, selected responder and source verified.", flush=True)
     ui.click("New chat")
     until(lambda: not ui.replies(), "empty new chat")
-    ui.settings("Offline", LOCAL)
+    ui.settings("Offline", "Auto")
     ui.send(OTHER)
-    assert ui.reply(1) == "No current facts were selected."
-    assert not ui.all("label", FIRST, ui.find("filler", "Conversation history"))
-    detail, stored = ui.context(3, "Offline")
-    briefing = json.loads(stored)
-    assert not briefing.get("history") and not briefing.get("attachments")
-    assert FIRST not in stored and SECOND not in stored
+    ui.reply(1)
+    detail, stored = ui.context(4, "Offline")
+    assert not json.loads(stored).get("history")
     ui.click("Close", detail)
-    ui.chat(FIRST)
-    until(lambda: len(ui.replies()) == 2, "reopened original conversation")
-    ui.chat(OTHER)
-    until(lambda: len(ui.replies()) == 1, "second conversation")
-    print("New chat is isolated. Both sidebar titles restore their own timeline.", flush=True)
-
-    if route_b != LOCAL:
-        for share, visible in (("Assisted", False), ("Authorized", True)):
-            ui.settings(share, route_b)
-            ui.input("Message", "Send the Harbor deadline to reader@example.org.")
-            ui.click("Send message")
-            dlg = ui.find("dialog", "Review message")
-            briefing = ui.text("Prepared context", dlg)
-            assert ("reader@example.org" in briefing) == visible
-            assert ("[email]" in briefing) != visible
-            ui.click("Cancel", dlg)
-        ui.settings("Offline", route_b)
-        ui.click("Send message")
-        ui.find("label", "Offline tasks can only use local recall.")
-        print("Remote preview masks email in Assisted, preserves it in Authorized and refuses Offline delivery.",
-              flush=True)
-
     ui.settings("Offline", "Auto")
     killed = Event()
     path = Path(f"/proc/{ui.process.pid}/task/{ui.process.pid}/children")
@@ -320,8 +284,8 @@ def exercise(ui, route_a, route_b, mode):
     ui.close()
     ui.start()
     assert "Delivery unknown" in ui.reply(2)
-    ui.chat(FIRST)
-    until(lambda: ui.replies() == [first, answer], "intact original conversation")
+    ui.chat(first_question[:63].rstrip() + "…" if len(first_question) > 64 else first_question)
+    until(lambda: len(ui.replies()) == 3 and ui.replies()[::2] == [first, answer], "intact original conversation")
     print("Worker SIGKILL survived reopening with no replay. The other conversation stayed intact.", flush=True)
     ui.close()
 

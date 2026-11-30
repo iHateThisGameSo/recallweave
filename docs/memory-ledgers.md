@@ -1,0 +1,26 @@
+# What the chat remembers
+
+A project is the long-term memory boundary. Conversations in that project can reuse its sourced facts. Recent conversational wording is scoped to the open chat. A different external destination gets a newly prepared packet under its current policy.
+
+| Local SQLite records | Contents | Use |
+| --- | --- | --- |
+| projects, chats, turns | User question, selected responder, mode, actual dispatched text, response and delivery state | Restore the conversation after a restart, inspect a turn and avoid replaying a potentially delivered message |
+| versions | Immutable decision, source label and excerpt, creation time, privacy flag and previous version | Retain the correction chain and resolve the current decision |
+| current_text | SQLite FTS5 index of current versions | Retrieve candidate evidence in this project |
+| turn_versions | Which version each turn used | Cite sources and flag drafts affected by a correction |
+| proposals | Evidence extracted from the user's message, disposition and link to a promoted version | Keep ambiguous suggestions out of recall and tie saved facts to a specific user turn |
+| aliases | Original protected literal, alias and owning project, conversation and destination | Preserve references across turns; restore only aliases emitted in the current outbound packet |
+
+The local model suggests facts during the routing pass. Code requires a literal user quotation and checks the relationship between subject and value. Connected providers receive the question and the selected current facts in separate fields. Source excerpts can be inspected from the information button below a reply. Open Settings → Memory to inspect or correct decisions manually. Assistant-generated suggestions are never the source of an automatically promoted fact. The validator favors short explicit assertions in Portuguese or English; ambiguous phrasing can remain a suggestion or produce no entry.
+
+Assisted mode preserves ordinary context, aliases recognized protected identifiers and withholds locally restricted material. Settings → Privacy can also mask contextual entities for each destination. Authorized mode can share protected identifiers with the selected destination. Explicitly local-only data remains withheld. Credentials are consumed by approved local tools through custody profiles. Recognizable passwords and keys are refused before a new turn is saved. Name detection and credential recognition have incomplete coverage. Pasting real secrets is unnecessary for connection setup.
+
+The SQLite file and its derivatives are plaintext under the user's private Linux profile. Back up the entire profile with the application closed. Neither filesystem permissions nor masking outbound text encrypt the database. Upgrading preserves older conversations; it does not retroactively inspect or sanitize their contents.
+
+## First dogfood session
+
+1. Create a disposable project. Choose a connected destination or the local model. Send “The Harbor launch deadline is 14 August. Draft one sentence.”
+2. In the same chat send “Correction: the Harbor launch deadline is now 28 August.” Then close the window.
+3. Reopen the app and choose another destination. Ask “What is the current Harbor launch deadline? Cite its source and identify which draft needs revision.” Look for 28 August, the correction source and the first draft flagged as out of date.
+4. In Assisted mode ask the provider to repeat a fictional email address. Compare the rendered answer with the packet under the reply's information button. The original address belongs in the rendered answer and an alias belongs in the outbound packet. Try the question in a new project to check the boundary.
+5. For each surprising result, record the question, responder, source cited and expected fact using fictional data. Quality on real sessions and recall rates over time remain to be measured.
