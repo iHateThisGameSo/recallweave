@@ -2,7 +2,10 @@
 import json
 import os
 
-from gi.repository import GLib
+import gi
+
+gi.require_version("Pango", "1.0")
+from gi.repository import GLib, Pango
 from .widgets import Gtk, button, column, content, dialog, field, import_source, label, row, scroll, show_text, textview
 from . import accounts, providers
 from .runtime import Dispatcher, open_profile
@@ -24,6 +27,7 @@ class Desktop(Gtk.Window):
         self.set_titlebar(header)
         header.pack_end(button("_Accounts…", self.configure_accounts))
         self.projects = Gtk.ComboBoxText()
+        self.compact_combo(self.projects, 20)
         self.projects.get_accessible().set_name("Project")
         header.pack_start(self.projects)
         header.pack_start(button("_New project", self.new_project))
@@ -55,8 +59,16 @@ class Desktop(Gtk.Window):
         if not self.projects.set_active_id(selected):
             self.projects.set_active(0)
 
+    @staticmethod
+    def compact_combo(combo, characters):
+        for cell in combo.get_cells():
+            cell.set_property("ellipsize", Pango.EllipsizeMode.END)
+            cell.set_property("max-width-chars", characters)
+        combo.set_popup_fixed_width(False)
+
     def build_chat(self):
         self.history = Gtk.ComboBoxText()
+        self.compact_combo(self.history, 65)
         self.history.get_accessible().set_name("Conversation turns")
         self.history.connect("changed", lambda *_: self.show_turn())
         self.chat.pack_start(self.history, False, False, 0)
@@ -77,9 +89,11 @@ class Desktop(Gtk.Window):
             self.route.append(name, name)
         self.route.set_active_id("Auto")
         self.mode.get_accessible().set_name("Privacy mode")
+        self.compact_combo(self.route, 32)
         self.route.get_accessible().set_name("Provider and account")
-        self.chat.pack_start(row(label("Privacy"), self.mode, label("Provider"), self.route,
-                                 button("Auto _routes…", self.configure_routes)), False, False, 0)
+        self.chat.pack_start(row(label("Privacy"), self.mode, button("Auto _routes…", self.configure_routes)),
+                             False, False, 0)
+        self.chat.pack_start(row(label("Provider"), self.route), False, False, 0)
         self.send = button("_Review message", self.review)
         self.cancel = button("_Stop reply", self.cancel_reply)
         self.spinner = Gtk.Spinner()
@@ -149,6 +163,7 @@ class Desktop(Gtk.Window):
 
     def build_library(self):
         self.decisions = Gtk.ComboBoxText()
+        self.compact_combo(self.decisions, 55)
         self.decisions.get_accessible().set_name("Current decisions")
         self.decisions.connect("changed", lambda *_: self.show_memory())
         self.library.pack_start(self.decisions, False, False, 0)
@@ -199,7 +214,7 @@ class Desktop(Gtk.Window):
         self.turns = {str(t["id"]): t for t in turns}
         self.history.remove_all()
         for turn in turns:
-            title = "Needs revision" if turn["stale"] else turn["status"].capitalize()
+            title = "Needs revision" if turn["stale"] and turn["status"] == "completed" else turn["status"].capitalize()
             self.history.append(str(turn["id"]), f'#{turn["id"]}   {turn["route"]}   ·   {title}')
         self.history.set_active(len(turns) - 1)
         self.show_turn()
@@ -223,7 +238,7 @@ class Desktop(Gtk.Window):
         if not turn:
             message = "Start a conversation or add a sourced decision."
         else:
-            state = "Needs revision · a cited decision has changed.\n\n" if turn["stale"] else ""
+            state = "Needs revision · a cited decision has changed.\n\n" if turn["stale"] and turn["status"] == "completed" else ""
             reply = turn["answer"] or turn.get("reason") or turn["status"]
             message = f'{state}You\n{turn["question"]}\n\n{turn["route"]}\n{reply}'
         self.transcript.get_buffer().set_text(message)
@@ -312,24 +327,25 @@ class Desktop(Gtk.Window):
             raise ValueError("Enter a message.")
         mode = self.mode.get_active_id()
         choice = self.route.get_active_id()
-        facts = self.store.recall(self.project_id, question)
+        route = providers.resolve_route(mode, choice, question, self.allowed_routes())
+        external = route != providers.LOCAL
+        facts = self.store.recall(self.project_id, question, public_only=external)
         parts = [question]
         previous = self.selected_turn()
         if previous and question.lower().strip(" .!?") in {
                 "continue", "resume", "continue the draft", "retome", "continuar", "retomar"}:
             previous_facts = [self.store.current_version(self.project_id, mid)
                               for mid in previous["memory_ids"]]
-            facts = list({m["id"]: m for m in [*previous_facts, *facts]}.values())
+            facts = list({m["id"]: m for m in [*previous_facts, *facts]
+                          if not external or not m["private"]}.values())
         if self.include.get_active() and previous:
             if previous["stale"] or previous["status"] != "completed":
                 raise ValueError("Choose a completed, current turn to include.")
             parts.append(f'User-selected earlier turn:\n{previous["question"]}\n{previous["answer"]}')
-        stale = sorted({turn for fact in facts if mode == "Offline" or not fact["private"]
+        stale = sorted({turn for fact in facts if not external or not fact["private"]
                         for turn in self.store.stale_turn_ids(self.project_id, fact["id"])})
-        if stale:
-            parts.append("Local drafts marked for revision after a correction: " + ", ".join(map(str, stale)))
-        packet = providers.prepare(mode, choice, "\n\n".join(parts), facts,
-                                   allowed_routes=self.allowed_routes(),
+        packet = providers.prepare(mode, route, "\n\n".join(parts), facts,
+                                   stale_drafts=stale,
                                    private_memories=self.store.private_memories(self.project_id))
         if self.include.get_active() and previous:
             if packet["route"] != providers.LOCAL and any(

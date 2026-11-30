@@ -53,12 +53,15 @@ class Dispatcher:
         def wait():
             try:
                 output, _ = process.communicate(json.dumps(request), timeout=180)
+                if process.returncode != 0:
+                    self.kill(process)
                 result = json.loads(output)
             except subprocess.TimeoutExpired:
                 self.kill(process)
                 process.communicate()
                 result = {"error": "Provider timed out. Delivery unknown."}
             except (OSError, ValueError):
+                self.kill(process)
                 result = {"error": "Worker stopped. Delivery unknown."}
             self.schedule(self._complete, turn, result, done)
 
@@ -78,7 +81,8 @@ class Dispatcher:
             if isinstance(result, dict) and isinstance(result.get("answer"), str):
                 self.store.finish(turn, result["answer"])
             else:
-                self.store.interrupt(turn, result.get("error", "Unknown worker result."))
+                error = result.get("error") if isinstance(result, dict) else None
+                self.store.interrupt(turn, error if isinstance(error, str) else "Unknown worker result.")
             done()
         return False
 

@@ -55,3 +55,48 @@ os._exit(7)
                 self.assertIn("unknown", turn["reason"])
             finally:
                 s.close()
+
+    def test_worker_death_stops_helper_before_settling_turn(self):
+        from queue import Queue
+        from unittest.mock import patch
+        import signal
+        import time
+
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            marker = folder / "helper"
+            script = """import os,signal,subprocess,sys
+from pathlib import Path
+child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+Path(sys.argv[1]).write_text(str(child.pid))
+signal.pause()
+"""
+            original = subprocess.Popen
+            def launch(_argv, **kwargs):
+                return original([sys.executable, "-c", script, str(marker)], **kwargs)
+            store = Store(folder / "projects.db")
+            events = Queue()
+            dispatcher = Dispatcher(store, lambda *args: events.put(args))
+            project = store.project("Night ferry")
+            try:
+                with patch("recallweave.runtime.subprocess.Popen", side_effect=launch):
+                    dispatcher.start(project, "Draft", "Offline",
+                                     dict(route="local", context="brief", memory_ids=[]), lambda: None)
+                    proc = dispatcher.active[1]
+                    deadline = time.monotonic() + 5
+                    while not marker.exists() and time.monotonic() < deadline:
+                        time.sleep(0.01)
+                    helper = int(marker.read_text())
+                    os.kill(proc.pid, signal.SIGKILL)
+                    callback, *args = events.get(timeout=5)
+                    callback(*args)
+                    stat = Path(f"/proc/{helper}/stat")
+                    while stat.exists() and stat.read_text().split()[2] != "Z" and time.monotonic() < deadline:
+                        time.sleep(0.01)
+                    self.assertTrue(not stat.exists() or stat.read_text().split()[2] == "Z")
+                    self.assertEqual(store.turns(project)[0]["status"], "interrupted")
+            finally:
+                if dispatcher.active:
+                    dispatcher.cancel()
+                store.close()

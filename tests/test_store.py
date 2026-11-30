@@ -113,6 +113,8 @@ class StoreTest(unittest.TestCase):
         turn = self.begin(first)
         second = self.note(value="Friday", previous=first, private=True)
         second_turn = self.begin(second)
+        self.store.finish(turn, "Initial draft")
+        self.store.finish(second_turn, "Second draft")
         third = self.note(value="Later", previous=second)
         self.begin(third)
         other = self.store.project("Cloudberry alternate")

@@ -1,9 +1,12 @@
 # Linux pilot
 Owner: Persio Pucci. Technical lead: this project's implementation chat.
-- [ ] Source and correct a decision in the GTK window. Reopen its local evidence, restart, and recover the current version.
-- [ ] Prepare an inspectable, destination-specific handoff. Exercise offline, assisted and authorized modes, and compare corrected recall with a frozen manual summary.
-- [ ] Exercise the installed program with two providers, kill its worker, recover the conversation and identify the stale draft.
-- [ ] Independently review the final commit, run official CI on Glenn, integrate and verify the release artifact.
+| Milestone | State and evidence | Next step |
+| --- | --- | --- |
+| Source and correct a project decision | Verified in the installed GTK app, Ubuntu 24.04.5 / GNOME Wayland. The earlier source stayed accessible and the original draft changed to Needs revision. | Try the flow on another distribution. |
+| Prepare a destination-specific handoff | The real desktop preview masked a synthetic email in Assisted, preserved it in Authorized and rejected an external account in Offline. Socket creation failed for the offline worker and its child in the regression suite. The frozen handoff retrieved 4/8 expected answers with sources and current memory retrieved 8/8. | Measure human maintenance time and retrieval with held-out paraphrases. |
+| Resume across providers after restart | In the installed package, OpenAI Responses drafted from 14 August and cited Proposal.txt. After the correction and a fresh process, Vertex Gemini returned 28 August, cited Amendment.txt and named Draft 1. The stored briefing equaled the reviewed text and the local original opened from the turn. | Validate generalization beyond the synthetic project. |
+| Recover from worker failure | AT-SPI acceptance terminated the local worker with SIGKILL. The interrupted turn and earlier history survived another restart without resubmission. A regression verifies termination of a surviving helper process. | Qualify additional desktop environments. |
+| Package and integrate | The Debian package builds locally, APT resolves dependencies on Ubuntu, and its extracted launcher runs from a clean profile. Independent review found issues in worker cleanup, destination filtering, stale draft selection, acceptance assertions, window width and packaged guides. Fixes and regression tests are in the candidate branch. Official public-repository CI admission is pending. | Confirm the public repository's CI path on Glenn before integration or release. |
 
 Use original code under Apache-2.0. No source, history, weights or fixtures imported from private projects. GTK and SQLite are distribution dependencies. Native GTK reduces Linux installation dependencies and provides accessible controls. A per-turn subprocess handles provider execution; SQLite owns durable conversation state. External providers receive the prepared briefing. Desktop, graph and journal share no remote database.
 
@@ -14,3 +17,16 @@ The host checkout used as a behavioral reference declares its packages UNLICENSE
 The runtime is one local inference process per turn. Plaintext SQLite and local copies of imported UTF-8 documents are part of the user's profile. The pilot has no secure deletion, encrypted sync, automatic updates or archival compliance claim. The 90% grounded recall, 30% time saving and week-two retention targets remain proposed. Multilingual evaluations with independent participants, deletion and verified restoration across devices remain future work.
 
 Official CI requires project enrollment on the owner's Glenn infrastructure. The current controller enforces private repository visibility. Public-source admission requires a separately reviewed change to the controller or a decision by its owner. No CI workflow is activated that can select another runner.
+
+## Reproducing the graphical acceptance
+
+Run the launcher using the install instructions in the README, or build the package and extract it to a temporary directory. From the checkout on a Linux graphical session, run the following for the offline contract. The AT-SPI test needs the distribution's Atspi 2.0 introspection typelib. For the connected test, export the nonsecret selectors in the provider guide and replace both route strings with the displayed OpenAI and Vertex routes, then add `--mode Assisted`.
+
+```sh
+trial=$(mktemp -d)
+./scripts/build-deb "$trial"
+dpkg-deb -x "$trial/recallweave_0.1.0_all.deb" "$trial/layout"
+/usr/bin/python3 scripts/desktop-demo.py "$trial/layout/usr/bin/recallweave" 'Local recall · this device' 'Local recall · this device'
+```
+
+The review uncovered a case where Gemini returned the correct deadline but could not identify the obsolete draft when that information was appended to the question in plain prose. The candidate gives the model a separate structured list of stale draft IDs. The acceptance script checks the actual date, source title and obsolete draft in the answer. It also opens the source and compares saved context with the preview. One successful connected scenario establishes feasibility; reliability across many projects and model versions remains unmeasured.

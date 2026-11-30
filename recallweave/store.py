@@ -156,7 +156,7 @@ class Store:
                 )
                 SELECT DISTINCT t.id FROM lineage l JOIN versions newer ON newer.previous=l.id
                 JOIN turn_versions tv ON tv.version_id=l.id JOIN turns t ON t.id=tv.turn_id
-                WHERE t.project_id=? ORDER BY t.id""", (version_id, project_id, project_id, project_id))
+                WHERE t.project_id=? AND t.status='completed' ORDER BY t.id""", (version_id, project_id, project_id, project_id))
             return [row[0] for row in rows]
 
     def remember(self, project_id, subject, value, source_title, source_text, private=False, previous=None):
@@ -187,7 +187,7 @@ class Store:
                        (version, *fields[:4]))
             return version
 
-    def recall(self, project_id, query):
+    def recall(self, project_id, query, *, public_only=False):
         terms = dict.fromkeys(re.findall(r"[^\W_]+", query[:2048].casefold()))
         words = [term for term in terms if term not in _STOP][:16]
         if not words:
@@ -196,9 +196,9 @@ class Store:
         with self._lock:
             rows = self._db.execute(f"""SELECT {_COLUMNS}
                 FROM current_text JOIN versions v ON v.id=current_text.rowid
-                WHERE current_text MATCH ? AND v.project_id=?
+                WHERE current_text MATCH ? AND v.project_id=? AND (?=0 OR v.private=0)
                 ORDER BY bm25(current_text, 8, 5, 2, 1), v.id DESC LIMIT 8""",
-                                    (expression, project_id))
+                                    (expression, project_id, int(public_only)))
             return [_memory(row) for row in rows]
 
     def begin(self, project_id, question, route, mode, context, memory_ids, request_id=None):

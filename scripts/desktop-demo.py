@@ -124,7 +124,8 @@ def exercise(ui, route_a, route_b, mode):
         if "Delivery unknown" in text or "failed." in text.lower() or "unavailable" in text.lower():
             raise RuntimeError(text)
         return text if re.search(rf"(?i)\b({day}(?:th)?\s+(?:of\s+)?aug(?:ust)?|aug(?:ust)?\s+{day})(?:th)?\b", text) else None
-    until(lambda: reply_with_date(14), "draft from provider A", 180)
+    first_reply = until(lambda: reply_with_date(14), "draft from provider A", 180)
+    assert "proposal" in first_reply.casefold(), first_reply
     ui.decision(False)
     ui.tab(0)
     assert "Needs revision" in ui.text("Selected turn")
@@ -137,6 +138,8 @@ def exercise(ui, route_a, route_b, mode):
     preview = ui.send("What is the current Harbor launch deadline? Cite the source and identify the draft that needs revision.")
     assert "28 August" in preview and "14 August" not in preview
     answer = until(lambda: reply_with_date(28), "corrected answer from provider B", 180)
+    assert "amendment" in answer.casefold(), answer
+    assert re.search(r"(?is)draft.{0,55}?(?<!\d)1(?!\d)", answer.split("\n\n", 1)[-1]), answer
     ui.click("View context and sources")
     detail = ui.find("dialog", f"Turn #2 · {mode}")
     assert ui.text("Prepared context", detail) == preview
