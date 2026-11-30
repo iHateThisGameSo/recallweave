@@ -1,0 +1,133 @@
+"""Validate local model proposals against the current user's own words."""
+
+import hashlib
+import json
+import re
+import unicodedata
+
+from .boundary import ensure_persistable
+
+
+_UNCERTAIN = re.compile(
+    r"\b(?:if|maybe|perhaps|might|could|hypothetical|example|translate|pretend|suppose|imagine|"
+    r"or|ou|either|not|never|isn't|isnt|isn’t|don't|dont|no longer|unless|se|talvez|poderia|suponha|exemplo|"
+    r"hipotese|traduza|finja|nao|nunca|supostamente|ouvi|disseram|heard|rumor|rumour|allegedly)\b")
+_PRIVATE = re.compile(r"\b(?:local[- ]only|keep (?:it |this )?private|confidential|somente local|"
+                      r"apenas local|mantenha (?:isso )?privado|confidencial|entre nos)\b")
+_CORRECTION = re.compile(r"\b(?:correct(?:ion|ed)?|change[ds]?|update[d]?|instead|actually|now|"
+                         r"corrig\w*|correcao|corrija|mude\w*|mudou|atualiz\w*|agora|na verdade)\b")
+_LINK = re.compile(r"(?:(?:is|are|will be|uses?|prefers?|chose|approved|selected|moved to|has changed to|"
+                   r"changed to|now|set to|was set to|is in|e|sao|sera|uso|usamos|prefiro|escolhi|"
+                   r"aprovamos|fica em|fica|ficou|passou a ser|mudou para|agora|atualmente|:|=)\s*)+")
+# These labels also support unambiguous first-person assertions whose natural
+# wording does not contain a noun for the subject.
+_FORMS = (
+    ({"name", "nome", "user name", "nome do usuario"}, r"(?:my name is|meu nome e|me chamo)"),
+    ({"city", "cidade", "residence", "residencia", "cidade de residencia", "home city"},
+     r"(?:i live in|moro em|eu moro em|resido em)"),
+    ({"employer", "empresa", "workplace"}, r"(?:i work (?:at|for)|trabalho (?:na|no|em))"),
+)
+
+
+def _fold(text):
+    return "".join(c for c in unicodedata.normalize("NFKD", text.casefold()) if not unicodedata.combining(c))
+
+
+def _expressly_asserted(question, evidence, subject, value):
+    start = question.index(evidence)
+    # An extractor must not hide a conditional or a negation by quoting only
+    # the asserted-looking words inside a sentence.
+    before = re.split(r"[.!?\n]", question[:start])[-1]
+    after = "" if evidence.rstrip().endswith((".", "!", "?")) else re.split(r"[.!?\n]", question[start+len(evidence):], 1)[0]
+    sentence = _fold(before + evidence + after)
+    tail = question[start+len(evidence):].lstrip()
+    if ("?" in sentence or tail.startswith("?") or _UNCERTAIN.search(sentence)
+            or re.search(r"(?i)\b(?:example|for example|exemplo|fiction|hipotese)\s*:\s*$", question[:start])):
+        return False
+    quote, topic, val = map(_fold, (evidence, subject, value))
+    if any(ch in sentence for ch in ('"', '“', '”', '`')):
+        return False
+    topic_match = re.search(r"(?<!\w)" + re.escape(topic) + r"(?!\w)", quote)
+    for value_match in re.finditer(r"(?<!\w)" + re.escape(val) + r"(?!\w)", quote):
+        prefix = quote[:value_match.start()]
+        if topic_match and topic_match.end() <= value_match.start():
+            between = prefix[topic_match.end():].strip()
+            if len(between) <= 64 and _LINK.fullmatch(between):
+                return True
+        for labels, form in _FORMS:
+            if topic in labels and re.search(r"\b" + form + r"\s*$", prefix):
+                return True
+    return False
+
+
+def apply_proposals(store, project_id, chat_id, turn_id, proposals):
+    """Persist only grounded assertions. Return one disposition per proposal (max 16)."""
+    if not isinstance(proposals, list) or len(proposals) > 16:
+        raise ValueError("Invalid memory proposal list.")
+    with store._write() as db:
+        turn = db.execute("SELECT question,status FROM turns WHERE id=? AND project_id=? AND chat_id=?",
+                          (turn_id, project_id, chat_id)).fetchone()
+        if not turn or turn["status"] not in ("pending", "completed"):
+            raise ValueError("No eligible source turn in this chat.")
+        return [_apply(store, db, project_id, chat_id, turn_id, turn["question"], proposal)
+                for proposal in proposals]
+
+
+def _apply(store, db, project, chat, turn, question, item):
+    rejected = {"status": "rejected", "id": None}
+    if not isinstance(item, dict) or set(item) - {"kind", "subject", "value", "evidence", "previous", "private"}:
+        return rejected
+    try:
+        ensure_persistable(item)
+    except ValueError:
+        return rejected
+    kind = item.get("kind")
+    previous = item.get("previous")
+    private = item.get("private", False)
+    if (kind not in ("fact", "correction", "suggestion") or type(private) is not bool
+            or previous is not None and (type(previous) is not int or kind != "correction")):
+        return rejected
+    fields = [item.get(key) for key in ("subject", "value", "evidence")]
+    if not all(isinstance(v, str) and v.strip() and len(v) <= limit for v, limit in zip(fields, (140, 1000, 3000))):
+        return rejected
+    subject, value, evidence = (v.strip() for v in fields)
+    if evidence not in question or not re.search(r"(?<!\w)" + re.escape(value) + r"(?!\w)", evidence, re.I):
+        return rejected
+    identity = json.dumps([kind, subject, value, evidence, previous, private], ensure_ascii=False)
+    key = hashlib.sha256(identity.encode()).hexdigest()
+    seen = db.execute("SELECT id,status,version_id FROM proposals WHERE turn_id=? AND proposal_key=?",
+                      (turn, key)).fetchone()
+    if seen:
+        return {"status": "duplicate", "id": seen["version_id"] or seen["id"]}
+    current = db.execute("""SELECT v.id,v.subject,v.value,v.private FROM versions v WHERE v.project_id=?
+        AND NOT EXISTS (SELECT 1 FROM versions n WHERE n.previous=v.id)""", (project,))
+    same = [row for row in current if _fold(row["subject"]) == _fold(subject)]
+    status, version = "suggested", None
+    explicit = _expressly_asserted(question, evidence, subject, value)
+    private = private or bool(_PRIVATE.search(_fold(question)))
+    correction_prefix = re.search(r"\b(?:correction|correcao|corrigindo)\s*:\s*$",
+                                  _fold(question[:question.index(evidence)]))
+    corrective = bool(_CORRECTION.search(_fold(evidence)) or correction_prefix)
+    if (previous is None and kind in ("correction", "fact") and explicit and corrective
+            and len(same) == 1 and same[0]["value"] != value):
+        previous = same[0]["id"]
+        kind = "correction"
+    if previous is not None:
+        # Reject caller-selected stale, foreign, or unrelated version IDs outright.
+        selected = next((row for row in same if row["id"] == previous), None)
+        if selected is None:
+            return rejected
+        private = private or bool(selected["private"])
+    if kind == "fact" and explicit and not same:
+        status = "saved"
+    elif kind == "correction" and explicit and previous is not None and corrective:
+        status = "saved"
+    elif kind == "fact" and explicit and len(same) == 1 and same[0]["value"] == value and bool(same[0]["private"]) == private:
+        status, version = "saved", same[0]["id"]
+    if status == "saved" and version is None:
+        version = store._remember(db, project, subject, value, f"Chat #{chat} · turn #{turn}", evidence, private, previous)
+    proposal_id = db.execute("""INSERT INTO proposals
+        (project_id,chat_id,turn_id,proposal_key,kind,status,subject,value,evidence,previous,version_id,private)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""", (project, chat, turn, key, kind, status, subject, value,
+                                              evidence, previous, version, private)).lastrowid
+    return {"status": status, "id": version or proposal_id}

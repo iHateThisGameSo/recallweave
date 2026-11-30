@@ -5,8 +5,11 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import sqlite3
 from threading import RLock
+
+from .boundary import ensure_persistable
 
 
 _SCHEMA = """
@@ -44,6 +47,23 @@ CREATE TABLE IF NOT EXISTS turns (
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     UNIQUE(project_id, request_id)
 );
+CREATE TABLE IF NOT EXISTS aliases (
+    project_id INTEGER NOT NULL REFERENCES projects(id),
+    chat_id INTEGER NOT NULL REFERENCES chats(id),
+    destination TEXT NOT NULL, kind TEXT NOT NULL, literal TEXT NOT NULL,
+    alias TEXT NOT NULL UNIQUE,
+    PRIMARY KEY(project_id, chat_id, destination, kind, literal)
+);
+CREATE TABLE IF NOT EXISTS proposals (
+    id INTEGER PRIMARY KEY,
+    project_id INTEGER NOT NULL REFERENCES projects(id), chat_id INTEGER NOT NULL REFERENCES chats(id),
+    turn_id INTEGER NOT NULL REFERENCES turns(id), proposal_key TEXT NOT NULL,
+    kind TEXT NOT NULL, status TEXT NOT NULL, subject TEXT NOT NULL, value TEXT NOT NULL,
+    evidence TEXT NOT NULL, previous INTEGER REFERENCES versions(id), version_id INTEGER REFERENCES versions(id),
+    private INTEGER NOT NULL CHECK(private IN (0, 1)),
+    UNIQUE(turn_id, proposal_key)
+);
+CREATE INDEX IF NOT EXISTS proposals_by_project ON proposals(project_id,status,id);
 CREATE TABLE IF NOT EXISTS turn_versions (
     turn_id INTEGER NOT NULL REFERENCES turns(id),
     version_id INTEGER NOT NULL REFERENCES versions(id),
@@ -61,6 +81,7 @@ _STOP = set("a an and are as at be by can did do does for from how i in is it me
 def _required(text, name):
     if not isinstance(text, str) or not text.strip():
         raise ValueError(f"{name} is required.")
+    ensure_persistable(text)
     return text.strip()
 
 
@@ -104,7 +125,7 @@ class Store:
         db = self._db
         columns = {row["name"] for row in db.execute("PRAGMA table_info(turns)")}
         for name, definition in (("chat_id", "INTEGER REFERENCES chats(id)"),
-                                 ("model", "TEXT"), ("effort", "TEXT")):
+                                 ("model", "TEXT"), ("effort", "TEXT"), ("plan_bound", "INTEGER NOT NULL DEFAULT 0")):
             if name not in columns:
                 db.execute(f"ALTER TABLE turns ADD COLUMN {name} {definition}")
         db.execute("CREATE INDEX IF NOT EXISTS turns_by_chat ON turns(chat_id, project_id, id)")
@@ -159,6 +180,45 @@ class Store:
                                     (project_id,))
             return [dict(row) for row in rows]
 
+    def check_chat(self, project_id, chat_id):
+        with self._lock:
+            if type(chat_id) is not int or not self._db.execute(
+                    "SELECT 1 FROM chats WHERE project_id=? AND id=?", (project_id, chat_id)).fetchone():
+                raise ValueError("This project has no such chat.")
+
+    def alias_for(self, project_id, chat_id, destination, kind, literal):
+        destination = _required(destination, "Destination")
+        literal = _required(literal, "Alias literal")
+        kind = kind.upper()
+        if kind not in {"EMAIL", "DOCUMENT", "NUMBER", "IP", "NAME", "PERSON", "ORGANIZATION",
+                        "IDENTIFIER", "OTHER", "DATA", "PHONE", "ADDRESS", "CODE", "TEAM"}:
+            kind = "DATA"
+        with self._write() as db:
+            self.check_chat(project_id, chat_id)
+            key = (project_id, chat_id, destination, kind, literal)
+            row = db.execute("""SELECT alias FROM aliases WHERE project_id=? AND chat_id=?
+                AND destination=? AND kind=? AND literal=?""", key).fetchone()
+            if row:
+                return row[0]
+            alias = f"[RW_{kind}_{secrets.token_hex(12)}]"
+            db.execute("INSERT INTO aliases(project_id,chat_id,destination,kind,literal,alias) VALUES (?,?,?,?,?,?)",
+                       (*key, alias))
+            return alias
+
+    def suggestions(self, project_id, chat_id=None):
+        with self._lock:
+            rows = self._db.execute("""SELECT id,chat_id,turn_id,subject,value,evidence,previous,private
+                FROM proposals WHERE project_id=? AND status='suggested' AND (? IS NULL OR chat_id=?)
+                ORDER BY id DESC""", (project_id, chat_id, chat_id))
+            return [dict(row) for row in rows]
+
+    def memory_provenance(self, project_id, version_id):
+        with self._lock:
+            row = self._db.execute("""SELECT id,chat_id,turn_id,evidence,kind FROM proposals
+                WHERE project_id=? AND version_id=? AND status='saved' ORDER BY id LIMIT 1""",
+                (project_id, version_id)).fetchone()
+            return dict(row) if row else None
+
     def memory(self, project_id, version_id):
         with self._lock:
             row = self._db.execute(f"SELECT {_COLUMNS} FROM versions v WHERE project_id=? AND id=?",
@@ -209,32 +269,36 @@ class Store:
             return [row[0] for row in rows]
 
     def remember(self, project_id, subject, value, source_title, source_text, private=False, previous=None):
+        with self._write() as db:
+            return self._remember(db, project_id, subject, value, source_title, source_text, private, previous)
+
+    def _remember(self, db, project_id, subject, value, source_title, source_text, private, previous):
+        ensure_persistable({"subject": subject, "value": value, "source_title": source_title, "source_text": source_text})
         fields = tuple(_required(text, name) for name, text in
                        zip(_FIELDS[:4], (subject, value, source_title, source_text))) + (bool(private),)
-        with self._write() as db:
-            if previous is None:
-                duplicate = db.execute("""SELECT id FROM versions WHERE project_id=? AND previous IS NULL
-                    AND subject=? AND value=? AND source_title=? AND source_text=? AND private=?""",
-                                       (project_id, *fields)).fetchone()
-                if duplicate:
-                    return duplicate[0]
-            else:
-                selected = self.memory(project_id, previous)
-                newer = db.execute("SELECT * FROM versions WHERE previous=?", (previous,)).fetchone()
-                if newer:
-                    if tuple(newer[key] for key in _FIELDS) == fields:
-                        return newer["id"]
-                    raise ValueError("This memory was corrected. Reopen its current version.")
-                if tuple(selected[key] for key in _FIELDS) == fields:
-                    return previous
-            version = db.execute("""INSERT INTO versions
-                (project_id,previous,subject,value,source_title,source_text,private)
-                VALUES (?,?,?,?,?,?,?)""", (project_id, previous, *fields)).lastrowid
-            if previous is not None:
-                db.execute("DELETE FROM current_text WHERE rowid=?", (previous,))
-            db.execute("INSERT INTO current_text(rowid,subject,value,source_title,source_text) VALUES (?,?,?,?,?)",
-                       (version, *fields[:4]))
-            return version
+        if previous is None:
+            duplicate = db.execute("""SELECT id FROM versions WHERE project_id=? AND previous IS NULL
+                AND subject=? AND value=? AND source_title=? AND source_text=? AND private=?""",
+                                   (project_id, *fields)).fetchone()
+            if duplicate:
+                return duplicate[0]
+        else:
+            selected = self.memory(project_id, previous)
+            newer = db.execute("SELECT * FROM versions WHERE previous=?", (previous,)).fetchone()
+            if newer:
+                if tuple(newer[key] for key in _FIELDS) == fields:
+                    return newer["id"]
+                raise ValueError("This memory was corrected. Reopen its current version.")
+            if tuple(selected[key] for key in _FIELDS) == fields:
+                return previous
+        version = db.execute("""INSERT INTO versions
+            (project_id,previous,subject,value,source_title,source_text,private)
+            VALUES (?,?,?,?,?,?,?)""", (project_id, previous, *fields)).lastrowid
+        if previous is not None:
+            db.execute("DELETE FROM current_text WHERE rowid=?", (previous,))
+        db.execute("INSERT INTO current_text(rowid,subject,value,source_title,source_text) VALUES (?,?,?,?,?)",
+                   (version, *fields[:4]))
+        return version
 
     def recall(self, project_id, query, *, public_only=False):
         terms = dict.fromkeys(re.findall(r"[^\W_]+", query[:2048].casefold()))
@@ -258,6 +322,7 @@ class Store:
             model = _required(model, "Model")
         if effort is not None:
             effort = _required(effort, "Effort")
+        ensure_persistable(context)
         payload = json.dumps(context, ensure_ascii=False, sort_keys=True, allow_nan=False)
         ids = list(dict.fromkeys(memory_ids))
         with self._write() as db:
@@ -296,6 +361,39 @@ class Store:
                            [(turn, version, i) for i, version in enumerate(ids)])
             return turn
 
+    def bind_plan(self, turn_id, project_id, chat_id, packet):
+        """Bind the prepared packet and exact evidence once, before provider dispatch."""
+        route = _required(packet["route"], "Route")
+        model, effort = packet.get("model"), packet.get("effort")
+        if model is not None:
+            model = _required(model, "Model")
+        if effort is not None:
+            effort = _required(effort, "Effort")
+        ensure_persistable(packet["context"])
+        context = json.dumps(packet["context"], ensure_ascii=False, sort_keys=True, allow_nan=False)
+        versions = list(dict.fromkeys(packet["memory_ids"]))
+        with self._write() as db:
+            turn = db.execute("SELECT * FROM turns WHERE id=? AND project_id=? AND chat_id=?",
+                              (turn_id, project_id, chat_id)).fetchone()
+            if turn is None or turn["status"] != "pending":
+                raise ValueError("This turn is no longer pending in this chat.")
+            for version in versions:
+                if type(version) is not int or not db.execute(f"""SELECT 1 FROM versions v
+                    WHERE v.id=? AND v.project_id=? AND {_NO_SUCCESSOR}""", (version, project_id)).fetchone():
+                    raise ValueError("Selected evidence changed or belongs to another project.")
+            if turn["plan_bound"]:
+                previous = [r[0] for r in db.execute(
+                    "SELECT version_id FROM turn_versions WHERE turn_id=? ORDER BY position", (turn_id,))]
+                if (previous != versions or (turn["route"], turn["model"], turn["effort"], turn["context"])
+                        != (route, model, effort, context)):
+                    raise ValueError("This turn already has a different dispatch plan.")
+                return
+            db.execute("UPDATE turns SET route=?,model=?,effort=?,context=?,plan_bound=1 WHERE id=?",
+                       (route, model, effort, context, turn_id))
+            db.execute("DELETE FROM turn_versions WHERE turn_id=?", (turn_id,))
+            db.executemany("INSERT INTO turn_versions(turn_id,version_id,position) VALUES (?,?,?)",
+                           [(turn_id, version, i) for i, version in enumerate(versions)])
+
     def finish(self, turn_id, answer):
         self._settle(turn_id, "completed", answer, "")
 
@@ -303,6 +401,7 @@ class Store:
         self._settle(turn_id, "interrupted", "", reason)
 
     def _settle(self, turn_id, status, answer, reason):
+        ensure_persistable(answer, reason)
         with self._write() as db:
             written = db.execute("""UPDATE turns SET status=?, answer=?, reason=?
                 WHERE id=? AND status='pending'""", (status, answer, reason, turn_id)).rowcount
