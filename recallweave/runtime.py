@@ -6,7 +6,7 @@ from pathlib import Path
 import signal
 import subprocess
 import sys
-from threading import Thread
+from threading import Thread, Timer
 
 
 def open_profile():
@@ -72,6 +72,53 @@ class Dispatcher:
         Thread(target=wait, daemon=True).start()
         return turn
 
+    def chat(self, request, done, progress):
+        """Persist the outgoing turn before launching its cancellable local planner."""
+        from . import boundary, ollama
+        if self.active:
+            raise ValueError("A reply is already in progress.")
+        boundary.ensure_persistable(request["question"], request["attachments"])
+        turn = self.store.begin(request["project"], request["question"], "Ollama", request["mode"],
+                                "{}", [], chat_id=request["chat"], model=ollama.model_name())
+        try:
+            process = subprocess.Popen([sys.executable, "-m", "recallweave.worker", str(os.getpid())],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                text=True, start_new_session=True)
+        except OSError:
+            self.store.interrupt(turn, "Could not start the local planner.")
+            raise
+        self.active = (turn, process)
+        def read():
+            result = {"error": "Worker stopped. Delivery unknown."}
+            timer = Timer(200, self.kill, args=(process,))
+            timer.daemon = True
+            timer.start()
+            try:
+                with process.stdin as pipe:
+                    json.dump(dict(request, turn=turn, operation="chat"), pipe)
+                with process.stdout as pipe:
+                    for line in pipe:
+                        event = json.loads(line)
+                        if "ready" in event or "text" in event:
+                            self.schedule(self._progress, turn, progress, event)
+                        else:
+                            result = event
+                if process.wait() != 0:
+                    self.kill(process)
+            except (OSError, ValueError):
+                self.kill(process)
+            finally:
+                timer.cancel()
+                process.wait()
+            self.schedule(self._complete, turn, result, done)
+        Thread(target=read, daemon=True).start()
+        return turn
+
+    def _progress(self, turn, callback, event):
+        if self.active and self.active[0] == turn:
+            callback(turn, event)
+        return False
+
     @staticmethod
     def kill(process):
         try:
@@ -83,7 +130,7 @@ class Dispatcher:
         if self.active and self.active[0] == turn:
             self.active = None
             if isinstance(result, dict) and isinstance(result.get("answer"), str):
-                self.store.finish(turn, result["answer"])
+                self.store.finish(turn, result["answer"], result.get("public_answer"))
             else:
                 error = result.get("error") if isinstance(result, dict) else None
                 self.store.interrupt(turn, error if isinstance(error, str) else "Unknown worker result.")
