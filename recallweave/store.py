@@ -1,0 +1,266 @@
+"""Local, versioned project decisions and the conversations that used them."""
+
+from contextlib import contextmanager
+import json
+import os
+from pathlib import Path
+import re
+import sqlite3
+from threading import RLock
+
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS projects (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE
+);
+CREATE TABLE IF NOT EXISTS versions (
+    id INTEGER PRIMARY KEY,
+    project_id INTEGER NOT NULL REFERENCES projects(id),
+    previous INTEGER UNIQUE REFERENCES versions(id),
+    subject TEXT NOT NULL, value TEXT NOT NULL,
+    source_title TEXT NOT NULL, source_text TEXT NOT NULL,
+    private INTEGER NOT NULL CHECK(private IN (0, 1)),
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS versions_by_project ON versions(project_id, subject);
+CREATE VIRTUAL TABLE IF NOT EXISTS current_text
+    USING fts5(subject, value, source_title, source_text);
+CREATE TABLE IF NOT EXISTS turns (
+    id INTEGER PRIMARY KEY,
+    project_id INTEGER NOT NULL REFERENCES projects(id),
+    request_id TEXT, question TEXT NOT NULL, route TEXT NOT NULL, mode TEXT NOT NULL,
+    context TEXT NOT NULL, answer TEXT NOT NULL DEFAULT '', reason TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'pending'
+        CHECK(status IN ('pending', 'completed', 'interrupted')),
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(project_id, request_id)
+);
+CREATE TABLE IF NOT EXISTS turn_versions (
+    turn_id INTEGER NOT NULL REFERENCES turns(id),
+    version_id INTEGER NOT NULL REFERENCES versions(id),
+    position INTEGER NOT NULL,
+    PRIMARY KEY(turn_id, version_id)
+);
+"""
+
+_NO_SUCCESSOR = "NOT EXISTS (SELECT 1 FROM versions newer WHERE newer.previous = v.id)"
+_FIELDS = ("subject", "value", "source_title", "source_text", "private")
+_COLUMNS = "v.id, v.subject, v.value, v.source_title, v.source_text, v.private, v.previous, v.created_at"
+_STOP = set("a an and are as at be by can did do does for from how i in is it me of on or our should the this to was we what when where which who why will with you".split())
+
+
+def _required(text, name):
+    if not isinstance(text, str) or not text.strip():
+        raise ValueError(f"{name} is required.")
+    return text.strip()
+
+
+def _memory(row):
+    item = dict(row)
+    item["private"] = bool(item["private"])
+    return item
+
+
+class Store:
+    """SQLite owns the history. A correction appends one immutable successor."""
+
+    def __init__(self, path):
+        if str(path) != ":memory:":
+            path = Path(path)
+            path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            try:
+                fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            except FileExistsError:
+                pass
+            else:
+                os.close(fd)
+        self._lock = RLock()
+        self._db = sqlite3.connect(path, timeout=10, isolation_level=None, check_same_thread=False)
+        self._db.row_factory = sqlite3.Row
+        try:
+            self._db.execute("PRAGMA foreign_keys = ON")
+            self._db.executescript("BEGIN IMMEDIATE;\n" + _SCHEMA + "\nCOMMIT;")
+        except Exception:
+            self._db.close()
+            raise
+
+    def close(self):
+        with self._lock:
+            self._db.close()
+
+    @contextmanager
+    def _write(self):
+        with self._lock:
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                yield self._db
+                self._db.commit()
+            except BaseException:
+                self._db.rollback()
+                raise
+
+    def project(self, name):
+        name = _required(name, "Project name")
+        with self._write() as db:
+            db.execute("INSERT INTO projects(name) VALUES (?) ON CONFLICT(name) DO NOTHING", (name,))
+            return db.execute("SELECT id FROM projects WHERE name=?", (name,)).fetchone()[0]
+
+    def projects(self):
+        with self._lock:
+            return [dict(row) for row in self._db.execute("SELECT id,name FROM projects ORDER BY name,id")]
+
+    def memory(self, project_id, version_id):
+        with self._lock:
+            row = self._db.execute(f"SELECT {_COLUMNS} FROM versions v WHERE project_id=? AND id=?",
+                                   (project_id, version_id)).fetchone()
+            if row is None:
+                raise ValueError("This project has no such memory version.")
+            return _memory(row)
+
+    def memories(self, project_id):
+        with self._lock:
+            rows = self._db.execute(f"""SELECT {_COLUMNS} FROM versions v
+                WHERE v.project_id=? AND {_NO_SUCCESSOR} ORDER BY v.id DESC""", (project_id,))
+            return [_memory(row) for row in rows]
+
+    def private_memories(self, project_id):
+        """Return restricted source material, including superseded versions."""
+        with self._lock:
+            rows = self._db.execute(f"""SELECT {_COLUMNS} FROM versions v
+                WHERE v.project_id=? AND v.private=1 ORDER BY v.id DESC""", (project_id,))
+            return [_memory(row) for row in rows]
+
+    def current_version(self, project_id, version_id):
+        """Resolve a saved citation to its current successor within one project."""
+        with self._lock:
+            row = self._db.execute(f"""WITH RECURSIVE chain(id) AS (
+                SELECT id FROM versions WHERE id=? AND project_id=?
+                UNION ALL SELECT v.id FROM versions v JOIN chain ON v.previous=chain.id
+                WHERE v.project_id=?
+            ) SELECT {_COLUMNS} FROM versions v JOIN chain ON v.id=chain.id
+            WHERE {_NO_SUCCESSOR}""", (version_id, project_id, project_id)).fetchone()
+            if row is None:
+                raise ValueError("This project has no such memory version.")
+            return _memory(row)
+
+    def stale_turn_ids(self, project_id, version_id):
+        """Trace turns that used a superseded version of this decision."""
+        with self._lock:
+            self.memory(project_id, version_id)
+            rows = self._db.execute("""WITH RECURSIVE lineage(id, previous) AS (
+                    SELECT id,previous FROM versions WHERE id=? AND project_id=?
+                    UNION ALL
+                    SELECT v.id,v.previous FROM versions v JOIN lineage l ON v.id=l.previous
+                    WHERE v.project_id=?
+                )
+                SELECT DISTINCT t.id FROM lineage l JOIN versions newer ON newer.previous=l.id
+                JOIN turn_versions tv ON tv.version_id=l.id JOIN turns t ON t.id=tv.turn_id
+                WHERE t.project_id=? AND t.status='completed' ORDER BY t.id""", (version_id, project_id, project_id, project_id))
+            return [row[0] for row in rows]
+
+    def remember(self, project_id, subject, value, source_title, source_text, private=False, previous=None):
+        fields = tuple(_required(text, name) for name, text in
+                       zip(_FIELDS[:4], (subject, value, source_title, source_text))) + (bool(private),)
+        with self._write() as db:
+            if previous is None:
+                duplicate = db.execute("""SELECT id FROM versions WHERE project_id=? AND previous IS NULL
+                    AND subject=? AND value=? AND source_title=? AND source_text=? AND private=?""",
+                                       (project_id, *fields)).fetchone()
+                if duplicate:
+                    return duplicate[0]
+            else:
+                selected = self.memory(project_id, previous)
+                newer = db.execute("SELECT * FROM versions WHERE previous=?", (previous,)).fetchone()
+                if newer:
+                    if tuple(newer[key] for key in _FIELDS) == fields:
+                        return newer["id"]
+                    raise ValueError("This memory was corrected. Reopen its current version.")
+                if tuple(selected[key] for key in _FIELDS) == fields:
+                    return previous
+            version = db.execute("""INSERT INTO versions
+                (project_id,previous,subject,value,source_title,source_text,private)
+                VALUES (?,?,?,?,?,?,?)""", (project_id, previous, *fields)).lastrowid
+            if previous is not None:
+                db.execute("DELETE FROM current_text WHERE rowid=?", (previous,))
+            db.execute("INSERT INTO current_text(rowid,subject,value,source_title,source_text) VALUES (?,?,?,?,?)",
+                       (version, *fields[:4]))
+            return version
+
+    def recall(self, project_id, query, *, public_only=False):
+        terms = dict.fromkeys(re.findall(r"[^\W_]+", query[:2048].casefold()))
+        words = [term for term in terms if term not in _STOP][:16]
+        if not words:
+            return []
+        expression = " OR ".join(f'"{word}"' for word in words)
+        with self._lock:
+            rows = self._db.execute(f"""SELECT {_COLUMNS}
+                FROM current_text JOIN versions v ON v.id=current_text.rowid
+                WHERE current_text MATCH ? AND v.project_id=? AND (?=0 OR v.private=0)
+                ORDER BY bm25(current_text, 8, 5, 2, 1), v.id DESC LIMIT 8""",
+                                    (expression, project_id, int(public_only)))
+            return [_memory(row) for row in rows]
+
+    def begin(self, project_id, question, route, mode, context, memory_ids, request_id=None):
+        question, route, mode = (_required(v, name) for name, v in
+                                 (("Question", question), ("Route", route), ("Mode", mode)))
+        payload = json.dumps(context, ensure_ascii=False, sort_keys=True, allow_nan=False)
+        ids = list(dict.fromkeys(memory_ids))
+        with self._write() as db:
+            if request_id is not None:
+                request_id = _required(request_id, "Request ID")
+                existing = db.execute("SELECT * FROM turns WHERE project_id=? AND request_id=?",
+                                      (project_id, request_id)).fetchone()
+                if existing is not None:
+                    saved_ids = [row[0] for row in db.execute(
+                        "SELECT version_id FROM turn_versions WHERE turn_id=? ORDER BY position",
+                        (existing["id"],))]
+                    saved = tuple(existing[key] for key in ("question", "route", "mode", "context"))
+                    if saved != (question, route, mode, payload) or ids != saved_ids:
+                        raise ValueError("Request ID already used for a different turn.")
+                    return existing["id"]
+            for version in ids:
+                current = db.execute(f"""SELECT 1 FROM versions v
+                    WHERE v.id=? AND v.project_id=? AND {_NO_SUCCESSOR}""", (version, project_id)).fetchone()
+                if current is None:
+                    raise ValueError("Selected evidence changed or belongs to another project. Refresh the briefing.")
+            turn = db.execute("""INSERT INTO turns(project_id,question,route,mode,context,request_id)
+                VALUES (?,?,?,?,?,?)""", (project_id, question, route, mode, payload, request_id)).lastrowid
+            db.executemany("INSERT INTO turn_versions(turn_id,version_id,position) VALUES (?,?,?)",
+                           [(turn, version, i) for i, version in enumerate(ids)])
+            return turn
+
+    def finish(self, turn_id, answer):
+        self._settle(turn_id, "completed", answer, "")
+
+    def interrupt(self, turn_id, reason):
+        self._settle(turn_id, "interrupted", "", reason)
+
+    def _settle(self, turn_id, status, answer, reason):
+        with self._write() as db:
+            written = db.execute("""UPDATE turns SET status=?, answer=?, reason=?
+                WHERE id=? AND status='pending'""", (status, answer, reason, turn_id)).rowcount
+            if not written:
+                row = db.execute("SELECT status,answer,reason FROM turns WHERE id=?", (turn_id,)).fetchone()
+                if row is None or tuple(row) != (status, answer, reason):
+                    raise ValueError("Turn does not exist or already has a different terminal result.")
+
+    def turns(self, project_id):
+        with self._lock:
+            rows = self._db.execute("""SELECT t.*, tv.version_id, newer.id AS successor
+                FROM turns t LEFT JOIN turn_versions tv ON tv.turn_id=t.id
+                LEFT JOIN versions newer ON newer.previous=tv.version_id
+                WHERE t.project_id=? ORDER BY t.id, tv.position""", (project_id,))
+            result = {}
+            for row in rows:
+                turn_id = row["id"]
+                if turn_id not in result:
+                    turn = {key: row[key] for key in ("id", "question", "route", "mode", "context",
+                                                      "answer", "reason", "status", "created_at")}
+                    turn.update(context=json.loads(turn["context"]), memory_ids=[], stale=False)
+                    result[turn_id] = turn
+                turn = result[turn_id]
+                if row["version_id"] is not None:
+                    turn["memory_ids"].append(row["version_id"])
+                    turn["stale"] |= row["successor"] is not None
+            return list(result.values())
