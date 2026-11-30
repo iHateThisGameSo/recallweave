@@ -4,12 +4,12 @@ A project is the long-term memory boundary. Conversations in that project can re
 
 | Local SQLite records | Contents | Use |
 | --- | --- | --- |
-| projects, chats, turns | User question, selected responder, mode, actual dispatched text, response and delivery state | Restore the conversation after a restart, inspect a turn and avoid replaying a potentially delivered message |
+| projects, chats, turns | User question, selected responder, mode, actual dispatched text, response and delivery state, including separate external and locally rendered replies | Restore the conversation after a restart, inspect a turn and avoid replaying a potentially delivered message |
 | versions | Immutable decision, source label and excerpt, creation time, privacy flag and previous version | Retain the correction chain and resolve the current decision |
 | current_text | SQLite FTS5 index of current versions | Retrieve candidate evidence in this project |
 | turn_versions | Which version each turn used | Cite sources and flag drafts affected by a correction |
 | proposals | Evidence extracted from the user's message, disposition and link to a promoted version | Keep ambiguous suggestions out of recall and tie saved facts to a specific user turn |
-| aliases | Original protected literal, alias and owning project, conversation and destination | Preserve references across turns; restore only aliases emitted in the current outbound packet |
+| aliases, turn_aliases | Original protected literal, alias and owning project, conversation and destination | Preserve references across turns; restore only aliases emitted in the current outbound packet |
 
 The local model suggests facts during the routing pass. Code requires a literal user quotation and checks the relationship between subject and value. Connected providers receive the question and the selected current facts in separate fields. Source excerpts can be inspected from the information button below a reply. Open Settings → Memory to inspect or correct decisions manually. Assistant-generated suggestions are never the source of an automatically promoted fact. The validator favors short explicit assertions in Portuguese or English; ambiguous phrasing can remain a suggestion or produce no entry.
 

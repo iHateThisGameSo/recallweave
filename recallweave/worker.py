@@ -26,7 +26,7 @@ def main():
             from .orchestrator import run
             def emit(event):
                 print(json.dumps(event, ensure_ascii=False), flush=True)
-            emit({"answer": run(request, emit)})
+            emit(run(request, emit))
             return 0
         if request["mode"] == "Offline":
             from .isolation import offline_worker

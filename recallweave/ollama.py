@@ -48,7 +48,8 @@ def complete(conn, messages, task, *, structured=False, on_text=None):
     body = dict(model=model_name(), messages=messages, reasoning_effort="none", temperature=0,
                 max_tokens=750 if structured else 1500, stream=bool(on_text))
     if structured:
-        body["response_format"] = {"type": "json_object"}
+        body["response_format"] = ({"type": "json_schema", "json_schema": {"name": "local_plan", "strict": True,
+                                   "schema": structured}} if isinstance(structured, dict) else {"type": "json_object"})
     try:
         conn.request("POST", "/v1/chat/completions", json.dumps(body, ensure_ascii=False).encode(),
                      {**HEADERS, "X-Tarefa": task})

@@ -130,7 +130,7 @@ class Dispatcher:
         if self.active and self.active[0] == turn:
             self.active = None
             if isinstance(result, dict) and isinstance(result.get("answer"), str):
-                self.store.finish(turn, result["answer"])
+                self.store.finish(turn, result["answer"], result.get("public_answer"))
             else:
                 error = result.get("error") if isinstance(result, dict) else None
                 self.store.interrupt(turn, error if isinstance(error, str) else "Unknown worker result.")

@@ -121,7 +121,8 @@ class Session:
         chooser = until(lambda: next((w for w in children(self.app) if w.get_role_name() == "file chooser"), None),
                         "attachment chooser")
         if Gdk.Display.get_default().__gtype__.name == "GdkX11Display":
-            from Xlib import X, display
+            from Xlib import X, XK, display
+            from Xlib.ext import xtest
             x = display.Display()
             try:
                 pid = x.intern_atom("_NET_WM_PID")
@@ -129,11 +130,17 @@ class Session:
                     owner = window.get_full_property(pid, X.AnyPropertyType)
                     if owner and owner.value[0] == self.process.pid and window.get_wm_name() == "Attach documents":
                         window.set_input_focus(X.RevertToParent, X.CurrentTime)
+                        for key, kind in (("Control_L", X.KeyPress), ("l", X.KeyPress),
+                                          ("l", X.KeyRelease), ("Control_L", X.KeyRelease)):
+                            xtest.fake_input(x, kind, x.keysym_to_keycode(XK.string_to_keysym(key)))
                         x.sync()
                         break
+                else:
+                    raise RuntimeError("The attachment chooser did not own an X11 window")
             finally:
                 x.close()
-        chord(Gdk.KEY_Control_L, Gdk.KEY_l)
+        else:
+            chord(Gdk.KEY_Control_L, Gdk.KEY_l)
         entry = until(lambda: next((n for n in descend(chooser) if n.get_role_name() == "text"
                                     and n.get_state_set().contains(Atspi.StateType.SHOWING)), None),
                       "file chooser location")

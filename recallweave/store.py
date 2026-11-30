@@ -54,6 +54,11 @@ CREATE TABLE IF NOT EXISTS aliases (
     alias TEXT NOT NULL UNIQUE,
     PRIMARY KEY(project_id, chat_id, destination, kind, literal)
 );
+CREATE TABLE IF NOT EXISTS turn_aliases (
+    turn_id INTEGER NOT NULL REFERENCES turns(id),
+    alias TEXT NOT NULL REFERENCES aliases(alias),
+    PRIMARY KEY(turn_id, alias)
+);
 CREATE TABLE IF NOT EXISTS proposals (
     id INTEGER PRIMARY KEY,
     project_id INTEGER NOT NULL REFERENCES projects(id), chat_id INTEGER NOT NULL REFERENCES chats(id),
@@ -125,7 +130,7 @@ class Store:
         db = self._db
         columns = {row["name"] for row in db.execute("PRAGMA table_info(turns)")}
         for name, definition in (("chat_id", "INTEGER REFERENCES chats(id)"),
-                                 ("model", "TEXT"), ("effort", "TEXT"), ("plan_bound", "INTEGER NOT NULL DEFAULT 0")):
+                                 ("model", "TEXT"), ("effort", "TEXT"), ("public_answer", "TEXT"), ("plan_bound", "INTEGER NOT NULL DEFAULT 0")):
             if name not in columns:
                 db.execute(f"ALTER TABLE turns ADD COLUMN {name} {definition}")
         db.execute("CREATE INDEX IF NOT EXISTS turns_by_chat ON turns(chat_id, project_id, id)")
@@ -204,6 +209,15 @@ class Store:
             db.execute("INSERT INTO aliases(project_id,chat_id,destination,kind,literal,alias) VALUES (?,?,?,?,?,?)",
                        (*key, alias))
             return alias
+
+    def issued_aliases(self, project_id, chat_id, destination, turn_id):
+        with self._lock:
+            rows = self._db.execute("""SELECT a.alias, a.literal FROM aliases a JOIN turn_aliases ta
+                ON ta.alias=a.alias JOIN turns t ON t.id=ta.turn_id
+                WHERE t.id=? AND a.project_id=? AND a.chat_id=? AND a.destination=?
+                AND t.project_id=a.project_id AND t.chat_id=a.chat_id AND t.route=a.destination""",
+                (turn_id, project_id, chat_id, destination))
+            return dict(rows)
 
     def suggestions(self, project_id, chat_id=None):
         with self._lock:
@@ -390,21 +404,27 @@ class Store:
                 return
             db.execute("UPDATE turns SET route=?,model=?,effort=?,context=?,plan_bound=1 WHERE id=?",
                        (route, model, effort, context, turn_id))
+            for alias in packet.get("aliases", ()):
+                scope = db.execute("SELECT 1 FROM aliases WHERE alias=? AND project_id=? AND chat_id=? AND destination=?",
+                                   (alias, project_id, chat_id, route)).fetchone()
+                if not scope or alias not in packet["context"]:
+                    raise ValueError("Alias does not belong to this dispatch.")
+                db.execute("INSERT INTO turn_aliases(turn_id,alias) VALUES (?,?)", (turn_id,alias))
             db.execute("DELETE FROM turn_versions WHERE turn_id=?", (turn_id,))
             db.executemany("INSERT INTO turn_versions(turn_id,version_id,position) VALUES (?,?,?)",
                            [(turn_id, version, i) for i, version in enumerate(versions)])
 
-    def finish(self, turn_id, answer):
-        self._settle(turn_id, "completed", answer, "")
+    def finish(self, turn_id, answer, public_answer=None):
+        self._settle(turn_id, "completed", answer, "", public_answer)
 
     def interrupt(self, turn_id, reason):
         self._settle(turn_id, "interrupted", "", reason)
 
-    def _settle(self, turn_id, status, answer, reason):
-        ensure_persistable(answer, reason)
+    def _settle(self, turn_id, status, answer, reason, public_answer=None):
+        ensure_persistable(answer, reason, public_answer)
         with self._write() as db:
-            written = db.execute("""UPDATE turns SET status=?, answer=?, reason=?
-                WHERE id=? AND status='pending'""", (status, answer, reason, turn_id)).rowcount
+            written = db.execute("""UPDATE turns SET status=?, answer=?, reason=?, public_answer=?
+                WHERE id=? AND status='pending'""", (status, answer, reason, public_answer, turn_id)).rowcount
             if not written:
                 row = db.execute("SELECT status,answer,reason FROM turns WHERE id=?", (turn_id,)).fetchone()
                 if row is None or tuple(row) != (status, answer, reason):
@@ -423,7 +443,7 @@ class Store:
                 turn_id = row["id"]
                 if turn_id not in result:
                     turn = {key: row[key] for key in ("id", "question", "route", "mode", "context",
-                                                      "answer", "reason", "status", "created_at",
+                                                      "answer", "public_answer", "reason", "status", "created_at",
                                                       "chat_id", "model", "effort")}
                     turn.update(context=json.loads(turn["context"]), memory_ids=[], stale=False)
                     result[turn_id] = turn
