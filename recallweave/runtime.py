@@ -33,11 +33,15 @@ class Dispatcher:
                 if turn["status"] == "pending":
                     store.interrupt(turn["id"], "Desktop stopped. Delivery unknown. No automatic retry.")
 
-    def start(self, project, question, mode, packet, done):
+    def start(self, project, question, mode, packet, done, *, chat_id=None):
         if self.active:
             raise ValueError("A reply is already in progress.")
-        turn = self.store.begin(project, question, packet["route"], mode,
-                                packet["context"], packet["memory_ids"])
+        if chat_id is not None and packet.get("chat_id", chat_id) != chat_id:
+            raise ValueError("This briefing belongs to a different chat.")
+        chat_id = packet.get("chat_id", chat_id)
+        options = {key: packet[key] for key in ("model", "effort") if packet.get(key) is not None}
+        turn = self.store.begin(project, question, packet["route"], mode, packet["context"],
+                                packet["memory_ids"], chat_id=chat_id, **options)
         try:
             process = subprocess.Popen(
                 [sys.executable, "-m", "recallweave.worker", str(os.getpid())],
@@ -48,7 +52,7 @@ class Dispatcher:
             raise
         self.active = (turn, process)
         request = {key: packet[key] for key in ("route", "context")}
-        request["mode"] = mode
+        request.update(mode=mode, **options)
 
         def wait():
             try:

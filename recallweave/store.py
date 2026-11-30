@@ -26,9 +26,17 @@ CREATE TABLE IF NOT EXISTS versions (
 CREATE INDEX IF NOT EXISTS versions_by_project ON versions(project_id, subject);
 CREATE VIRTUAL TABLE IF NOT EXISTS current_text
     USING fts5(subject, value, source_title, source_text);
+CREATE TABLE IF NOT EXISTS chats (
+    id INTEGER PRIMARY KEY,
+    project_id INTEGER NOT NULL REFERENCES projects(id),
+    title TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS chats_by_project ON chats(project_id, id);
 CREATE TABLE IF NOT EXISTS turns (
     id INTEGER PRIMARY KEY,
     project_id INTEGER NOT NULL REFERENCES projects(id),
+    chat_id INTEGER REFERENCES chats(id), model TEXT, effort TEXT,
     request_id TEXT, question TEXT NOT NULL, route TEXT NOT NULL, mode TEXT NOT NULL,
     context TEXT NOT NULL, answer TEXT NOT NULL DEFAULT '', reason TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL DEFAULT 'pending'
@@ -56,6 +64,11 @@ def _required(text, name):
     return text.strip()
 
 
+def _chat_title(question):
+    line = " ".join(question.split())
+    return line if len(line) <= 64 else line[:63].rstrip() + "…"
+
+
 def _memory(row):
     item = dict(row)
     item["private"] = bool(item["private"])
@@ -80,10 +93,34 @@ class Store:
         self._db.row_factory = sqlite3.Row
         try:
             self._db.execute("PRAGMA foreign_keys = ON")
-            self._db.executescript("BEGIN IMMEDIATE;\n" + _SCHEMA + "\nCOMMIT;")
+            self._db.executescript("BEGIN IMMEDIATE;\n" + _SCHEMA)
+            self._migrate_chats()
+            self._db.commit()
         except Exception:
             self._db.close()
             raise
+
+    def _migrate_chats(self):
+        db = self._db
+        columns = {row["name"] for row in db.execute("PRAGMA table_info(turns)")}
+        for name, definition in (("chat_id", "INTEGER REFERENCES chats(id)"),
+                                 ("model", "TEXT"), ("effort", "TEXT")):
+            if name not in columns:
+                db.execute(f"ALTER TABLE turns ADD COLUMN {name} {definition}")
+        db.execute("CREATE INDEX IF NOT EXISTS turns_by_chat ON turns(chat_id, project_id, id)")
+        projects = db.execute("SELECT DISTINCT project_id FROM turns WHERE chat_id IS NULL").fetchall()
+        for project in projects:
+            project_id = project["project_id"]
+            chat = db.execute("SELECT id FROM chats WHERE project_id=? ORDER BY id LIMIT 1",
+                              (project_id,)).fetchone()
+            if chat is None:
+                first = db.execute("""SELECT question,created_at FROM turns WHERE project_id=?
+                                      AND chat_id IS NULL ORDER BY id LIMIT 1""", (project_id,)).fetchone()
+                chat_id = db.execute("INSERT INTO chats(project_id,title,created_at) VALUES (?,?,?)",
+                                     (project_id, _chat_title(first["question"]), first["created_at"])).lastrowid
+            else:
+                chat_id = chat["id"]
+            db.execute("UPDATE turns SET chat_id=? WHERE project_id=? AND chat_id IS NULL", (chat_id, project_id))
 
     def close(self):
         with self._lock:
@@ -109,6 +146,18 @@ class Store:
     def projects(self):
         with self._lock:
             return [dict(row) for row in self._db.execute("SELECT id,name FROM projects ORDER BY name,id")]
+
+    def create_chat(self, project_id, title="New chat"):
+        title = _required(title, "Chat title")
+        with self._write() as db:
+            return db.execute("INSERT INTO chats(project_id,title) VALUES (?,?)", (project_id, title)).lastrowid
+
+    def chats(self, project_id):
+        """List chats in this project, newest creation first."""
+        with self._lock:
+            rows = self._db.execute("SELECT id,project_id,title,created_at FROM chats WHERE project_id=? ORDER BY id DESC",
+                                    (project_id,))
+            return [dict(row) for row in rows]
 
     def memory(self, project_id, version_id):
         with self._lock:
@@ -201,12 +250,25 @@ class Store:
                                     (expression, project_id, int(public_only)))
             return [_memory(row) for row in rows]
 
-    def begin(self, project_id, question, route, mode, context, memory_ids, request_id=None):
+    def begin(self, project_id, question, route, mode, context, memory_ids, request_id=None, *,
+              chat_id=None, model=None, effort=None):
         question, route, mode = (_required(v, name) for name, v in
                                  (("Question", question), ("Route", route), ("Mode", mode)))
+        if model is not None:
+            model = _required(model, "Model")
+        if effort is not None:
+            effort = _required(effort, "Effort")
         payload = json.dumps(context, ensure_ascii=False, sort_keys=True, allow_nan=False)
         ids = list(dict.fromkeys(memory_ids))
         with self._write() as db:
+            if chat_id is None:
+                chat = db.execute("SELECT id FROM chats WHERE project_id=? ORDER BY id LIMIT 1",
+                                  (project_id,)).fetchone()
+                chat_id = chat["id"] if chat else db.execute(
+                    "INSERT INTO chats(project_id,title) VALUES (?, 'New chat')", (project_id,)).lastrowid
+            elif type(chat_id) is not int or not db.execute(
+                    "SELECT 1 FROM chats WHERE project_id=? AND id=?", (project_id, chat_id)).fetchone():
+                raise ValueError("This project has no such chat.")
             if request_id is not None:
                 request_id = _required(request_id, "Request ID")
                 existing = db.execute("SELECT * FROM turns WHERE project_id=? AND request_id=?",
@@ -215,8 +277,9 @@ class Store:
                     saved_ids = [row[0] for row in db.execute(
                         "SELECT version_id FROM turn_versions WHERE turn_id=? ORDER BY position",
                         (existing["id"],))]
-                    saved = tuple(existing[key] for key in ("question", "route", "mode", "context"))
-                    if saved != (question, route, mode, payload) or ids != saved_ids:
+                    saved = tuple(existing[key] for key in ("question", "route", "mode", "context",
+                                                            "chat_id", "model", "effort"))
+                    if saved != (question, route, mode, payload, chat_id, model, effort) or ids != saved_ids:
                         raise ValueError("Request ID already used for a different turn.")
                     return existing["id"]
             for version in ids:
@@ -224,8 +287,11 @@ class Store:
                     WHERE v.id=? AND v.project_id=? AND {_NO_SUCCESSOR}""", (version, project_id)).fetchone()
                 if current is None:
                     raise ValueError("Selected evidence changed or belongs to another project. Refresh the briefing.")
-            turn = db.execute("""INSERT INTO turns(project_id,question,route,mode,context,request_id)
-                VALUES (?,?,?,?,?,?)""", (project_id, question, route, mode, payload, request_id)).lastrowid
+            db.execute("""UPDATE chats SET title=? WHERE id=? AND title='New chat'
+                AND NOT EXISTS (SELECT 1 FROM turns WHERE chat_id=?)""", (_chat_title(question), chat_id, chat_id))
+            turn = db.execute("""INSERT INTO turns(project_id,question,route,mode,context,request_id,chat_id,model,effort)
+                VALUES (?,?,?,?,?,?,?,?,?)""", (project_id, question, route, mode, payload, request_id,
+                                               chat_id, model, effort)).lastrowid
             db.executemany("INSERT INTO turn_versions(turn_id,version_id,position) VALUES (?,?,?)",
                            [(turn, version, i) for i, version in enumerate(ids)])
             return turn
@@ -245,18 +311,21 @@ class Store:
                 if row is None or tuple(row) != (status, answer, reason):
                     raise ValueError("Turn does not exist or already has a different terminal result.")
 
-    def turns(self, project_id):
+    def turns(self, project_id, chat_id=None):
         with self._lock:
-            rows = self._db.execute("""SELECT t.*, tv.version_id, newer.id AS successor
+            search = "t.project_id=?" if chat_id is None else "t.project_id=? AND t.chat_id=?"
+            parameters = (project_id,) if chat_id is None else (project_id, chat_id)
+            rows = self._db.execute(f"""SELECT t.*, tv.version_id, newer.id AS successor
                 FROM turns t LEFT JOIN turn_versions tv ON tv.turn_id=t.id
                 LEFT JOIN versions newer ON newer.previous=tv.version_id
-                WHERE t.project_id=? ORDER BY t.id, tv.position""", (project_id,))
+                WHERE {search} ORDER BY t.id, tv.position""", parameters)
             result = {}
             for row in rows:
                 turn_id = row["id"]
                 if turn_id not in result:
                     turn = {key: row[key] for key in ("id", "question", "route", "mode", "context",
-                                                      "answer", "reason", "status", "created_at")}
+                                                      "answer", "reason", "status", "created_at",
+                                                      "chat_id", "model", "effort")}
                     turn.update(context=json.loads(turn["context"]), memory_ids=[], stale=False)
                     result[turn_id] = turn
                 turn = result[turn_id]
