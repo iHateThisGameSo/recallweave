@@ -1,11 +1,15 @@
 """Native Linux interface for sourced project conversations."""
 import json
 import os
+from threading import Thread
 
 import gi
 
+gi.require_version("Gdk", "3.0")
 gi.require_version("Pango", "1.0")
-from gi.repository import GLib, Pango
+from gi.repository import Gdk, Gio, GLib, Pango
+from .chat_widgets import action, mark, reading_label, style
+from .attachments import read_attachment, TEXT_LIMIT
 from .widgets import Gtk, button, column, content, dialog, field, import_source, label, row, scroll, show_text, textview
 from . import accounts, providers
 from .runtime import Dispatcher, open_profile
@@ -19,35 +23,57 @@ class Desktop(Gtk.Window):
         accounts.load(folder)
         self.store = Store(folder / "projects.sqlite3")
         self.dispatch = Dispatcher(self.store, GLib.idle_add)
-        self.project_id = None
-        self.set_default_size(860, 680)
-        self.set_position(Gtk.WindowPosition.CENTER)
+        self.project_id = self.chat_id = None
+        self.attachments = []
+        self.loading_chat = None
+        self.attachment_errors = {}
+        self.drafts = {}
+        self.narrow = False
+        self.set_default_size(1040, 720)
         self.connect("delete-event", self.close_desktop)
-        header = Gtk.HeaderBar(title="RecallWeave", show_close_button=True)
-        self.set_titlebar(header)
-        header.pack_end(button("_Accounts…", self.configure_accounts))
-        self.projects = Gtk.ComboBoxText()
-        self.compact_combo(self.projects, 20)
-        self.projects.get_accessible().set_name("Project")
-        header.pack_start(self.projects)
-        header.pack_start(button("_New project", self.new_project))
-        self.projects.connect("changed", self.switch_project)
-        shell = column()
-        shell.set_border_width(14)
+        style()
+        shell = Gtk.Box()
+        shell.set_name("desk")
         self.add(shell)
-        tabs = Gtk.Notebook()
-        shell.pack_start(tabs, True, True, 0)
-        self.chat = column()
-        self.chat.set_border_width(12)
-        self.library = column()
-        self.library.set_border_width(12)
-        tabs.append_page(self.chat, label("Conversation"))
-        tabs.append_page(self.library, label("Decisions"))
-        self.status = label("")
-        self.status.set_line_wrap(True)
-        shell.pack_end(self.status, False, False, 0)
+        self.rail = column(12)
+        self.rail.set_name("rail")
+        self.rail.set_size_request(228, -1)
+        shell.pack_start(self.rail, False, False, 0)
+        nav = column(14)
+        nav.set_border_width(14)
+        self.rail.pack_start(nav, True, True, 0)
+        brand = label("RecallWeave")
+        brand.set_name("brand")
+        nav.pack_start(row(mark(28), brand), False, False, 2)
+        new_chat = action("document-new-symbolic", "New chat", self.new_chat, "New chat")
+        new_chat.get_style_context().remove_class("flat")
+        new_chat.set_name("new-chat")
+        nav.pack_start(new_chat, False, False, 0)
+        self.projects = Gtk.ComboBoxText()
+        self.compact_combo(self.projects, 15)
+        self.projects.get_accessible().set_name("Project")
+        project_row = Gtk.Box(spacing=4)
+        project_row.pack_start(self.projects, True, True, 0)
+        project_row.pack_end(action("list-add-symbolic", "New project", self.new_project), False, False, 0)
+        nav.pack_start(project_row, False, False, 0)
+        hint = label("Conversations")
+        hint.set_name("eyebrow")
+        nav.pack_start(hint, False, False, 0)
+        self.chat_list = Gtk.ListBox()
+        self.chat_list.get_accessible().set_name("Conversations")
+        self.chat_list.connect("row-selected", self.choose_chat)
+        self.rebuilding = False
+        rail_scroll = Gtk.ScrolledWindow()
+        rail_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        rail_scroll.add(self.chat_list)
+        nav.pack_start(rail_scroll, True, True, 0)
+        nav.pack_end(action("preferences-system-symbolic", "Accounts", self.configure_accounts, "Accounts"), False, False, 0)
+        self.main_panel = column(0)
+        shell.pack_start(self.main_panel, True, True, 0)
         self.build_chat()
+        self.library = column()
         self.build_library()
+        self.projects.connect("changed", self.switch_project)
         projects = self.store.projects()
         if not projects:
             self.store.project("My project")
@@ -58,6 +84,8 @@ class Desktop(Gtk.Window):
             self.projects.append(str(project["id"]), project["name"])
         if not self.projects.set_active_id(selected):
             self.projects.set_active(0)
+        self.connect("size-allocate", self.resize_workspace)
+        self.composer.grab_focus()
 
     @staticmethod
     def compact_combo(combo, characters):
@@ -67,37 +95,261 @@ class Desktop(Gtk.Window):
         combo.set_popup_fixed_width(False)
 
     def build_chat(self):
-        self.history = Gtk.ComboBoxText()
-        self.compact_combo(self.history, 65)
-        self.history.get_accessible().set_name("Conversation turns")
-        self.history.connect("changed", lambda *_: self.show_turn())
-        self.chat.pack_start(self.history, False, False, 0)
-        self.transcript = textview("Selected turn")
-        self.chat.pack_start(scroll(self.transcript, 110), True, True, 0)
-        self.details = button("View _context and sources", self.turn_details)
-        self.include = Gtk.CheckButton.new_with_mnemonic("Include selected turn in next _request")
-        self.chat.pack_start(row(self.details, self.include), False, False, 0)
+        bar = Gtk.Box(spacing=6)
+        bar.set_name("toolbar")
+        bar.set_border_width(6)
+        self.main_panel.pack_start(bar, False, False, 0)
+        bar.pack_start(action("sidebar-show-symbolic", "Toggle conversations", self.toggle_sidebar), False, False, 0)
+        self.chat_title = label("")
+        self.chat_title.set_name("chat-title")
+        self.chat_title.set_ellipsize(Pango.EllipsizeMode.END)
+        bar.pack_start(self.chat_title, True, True, 0)
+        bar.pack_end(action("accessories-dictionary-symbolic", "Project memory", self.open_library, "Memory"), False, False, 0)
+        self.stage = Gtk.Stack()
+        self.main_panel.pack_start(self.stage, True, True, 0)
+        empty = column(10)
+        empty.set_valign(Gtk.Align.CENTER)
+        empty.set_halign(Gtk.Align.CENTER)
+        empty.add(mark(54))
+        welcome = label("What are we working on?")
+        welcome.set_name("empty-title")
+        empty.add(welcome)
+        self.connect_account = action("network-server-symbolic", "Connect an account", self.configure_accounts, "Connect an account")
+        self.connect_account.set_halign(Gtk.Align.CENTER)
+        empty.add(self.connect_account)
+        self.stage.add_named(empty, "empty")
+        self.stream = Gtk.ScrolledWindow()
+        self.stream.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        self.timeline = column(20)
+        self.timeline.set_margin_top(24)
+        self.timeline.set_margin_bottom(20)
+        self.timeline.get_accessible().set_name("Conversation history")
+        self.stream.add(self.timeline)
+        self.stage.add_named(self.stream, "history")
+        self.stage.show_all()
+        self.card = column(2)
+        self.card.set_name("composer-card")
+        self.card.set_border_width(0)
+        self.card.set_margin_bottom(14)
+        self.main_panel.pack_end(self.card, False, False, 0)
+        inner = column(3)
+        inner.set_border_width(9)
+        self.card.add(inner)
+        self.chips = Gtk.FlowBox()
+        self.chips.set_selection_mode(Gtk.SelectionMode.NONE)
+        inner.pack_start(self.chips, False, False, 0)
         self.composer = textview("Message", True)
-        self.chat.pack_start(label("Message"), False, False, 0)
-        self.chat.pack_start(scroll(self.composer, 66), False, False, 0)
+        self.composer.set_pixels_above_lines(2)
+        self.composer.connect("key-press-event", self.composer_key)
+        writer = scroll(self.composer, 52)
+        writer.set_shadow_type(Gtk.ShadowType.NONE)
+        writer.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        writer.set_max_content_height(120)
+        writer.set_propagate_natural_height(True)
+        editor = Gtk.Overlay()
+        editor.add(writer)
+        placeholder = label("Message RecallWeave…")
+        placeholder.set_margin_start(10)
+        placeholder.set_margin_top(9)
+        placeholder.set_valign(Gtk.Align.START)
+        placeholder.get_style_context().add_class("dim-label")
+        placeholder.set_name("placeholder")
+        placeholder.set_no_show_all(True)
+        editor.add_overlay(placeholder)
+        editor.set_overlay_pass_through(placeholder, True)
+        placeholder.show()
+        self.composer.get_buffer().connect("changed", lambda buf: placeholder.set_visible(buf.get_char_count() == 0))
+        inner.add(editor)
+        tools = Gtk.Box(spacing=4)
+        inner.pack_start(tools, False, False, 0)
+        tools.add(action("mail-attachment-symbolic", "Attach files", self.attach_files))
+        self.model_btn = Gtk.MenuButton()
+        self.model_btn.get_style_context().add_class("flat")
+        self.model_btn.get_accessible().set_name("Model settings")
+        tools.add(self.model_btn)
+        settings = Gtk.Popover.new(self.model_btn)
+        options = column(8)
+        options.set_border_width(14)
         self.mode = Gtk.ComboBoxText()
         for name in ("Assisted", "Offline", "Authorized"):
             self.mode.append(name, name)
         self.mode.set_active(0)
-        self.route = Gtk.ComboBoxText()
+        self.route, self.model, self.effort = (Gtk.ComboBoxText() for _ in range(3))
+        for key, combo in (("Provider and account", self.route), ("Model", self.model),
+                           ("Reasoning effort", self.effort), ("Privacy mode", self.mode)):
+            field(options, key, combo)
+            self.compact_combo(combo, 34)
+        options.add(button("Auto _routes…", self.configure_routes))
+        options.add(button("Provider _accounts…", self.configure_accounts))
+        settings.add(options)
+        options.show_all()
+        self.model_btn.set_popover(settings)
+        self.route.connect("changed", self.route_changed)
+        self.model.connect("changed", self.model_changed)
+        self.effort.connect("changed", self.model_caption)
+        self.fill_routes()
+        self.spinner = Gtk.Spinner()
+        self.cancel = action("media-playback-stop-symbolic", "Stop reply", self.cancel_reply)
+        self.send = action("go-up-symbolic", "Send message", self.send_message)
+        self.send.get_style_context().remove_class("flat")
+        self.send.set_name("send")
+        tools.pack_end(self.send, False, False, 0)
+        tools.pack_end(self.cancel, False, False, 0)
+        tools.pack_end(self.spinner, False, False, 0)
+        self.status = label("")
+        self.status.set_name("status")
+        self.status.set_line_wrap(True)
+        self.main_panel.pack_end(self.status, False, False, 3)
+        self.mode.connect("changed", self.model_caption)
+        self.composer.drag_dest_set(Gtk.DestDefaults.ALL, [], Gdk.DragAction.COPY)
+        self.composer.drag_dest_add_uri_targets()
+        self.composer.connect("drag-data-received", self.file_drop)
+
+    def resize_workspace(self, _, allocation):
+        if not getattr(self, "_resize_pending", False):
+            self._resize_pending = True
+            GLib.idle_add(self.apply_size)
+
+    def apply_size(self):
+        self._resize_pending = False
+        narrow = self.get_size()[0] < 780
+        if narrow != self.narrow:
+            self.narrow = narrow
+            self.rail.set_visible(not narrow)
+        width = self.main_panel.get_allocated_width()
+        margin = max(12, (width - 780)//2, min(42, width//18))
+        for widget in (self.card, self.timeline, self.status):
+            if widget.get_margin_start() != margin:
+                widget.set_margin_start(margin)
+                widget.set_margin_end(margin)
+        return False
+
+    def toggle_sidebar(self):
+        self.rail.set_visible(not self.rail.get_visible())
+
+    def fill_routes(self):
+        connected = len(providers.routes()) > 2
+        self.connect_account.set_no_show_all(connected)
+        self.connect_account.set_visible(not connected)
+        self.route.remove_all()
         for name in providers.routes():
             self.route.append(name, name)
         self.route.set_active_id("Auto")
-        self.mode.get_accessible().set_name("Privacy mode")
-        self.compact_combo(self.route, 32)
-        self.route.get_accessible().set_name("Provider and account")
-        self.chat.pack_start(row(label("Privacy"), self.mode, button("Auto _routes…", self.configure_routes)),
-                             False, False, 0)
-        self.chat.pack_start(row(label("Provider"), self.route), False, False, 0)
-        self.send = button("_Review message", self.review)
-        self.cancel = button("_Stop reply", self.cancel_reply)
-        self.spinner = Gtk.Spinner()
-        self.chat.pack_start(row(self.send, self.cancel, self.spinner), False, False, 0)
+
+    def route_changed(self, *_):
+        route = self.route.get_active_id()
+        if not route:
+            return
+        options = providers.model_options(route)
+        self.model.remove_all()
+        for name in options["models"]:
+            self.model.append(name, name)
+        self.model.set_active(0)
+        self.model.set_sensitive(len(options["models"]) > 1)
+
+    def model_changed(self, *_):
+        route, model = self.route.get_active_id(), self.model.get_active_id()
+        if not route or not model:
+            return
+        options = providers.model_options(route, model)["efforts"]
+        self.effort.remove_all()
+        for name in options:
+            self.effort.append(name, name)
+        self.effort.set_active(0)
+        self.effort.set_sensitive(len(options) > 1)
+
+    def model_caption(self, *_):
+        route, model = self.route.get_active_id(), self.model.get_active_id()
+        if route and model:
+            name = model if model != "Auto" else ("Auto model" if route == "Auto" else route.split(" · ")[0])
+            privacy = self.mode.get_active_id()
+            effort = self.effort.get_active_id()
+            selection = [name]
+            if effort and effort != "Auto":
+                selection.append(effort.title())
+            if route == "Auto" and (privacy == "Offline" or self.project_id and not
+                    set(self.allowed_routes()).intersection(providers.routes())):
+                selection.append("On device")
+            else:
+                selection.append(privacy)
+            self.model_btn.set_label("  ·  ".join(selection) + "  ▾")
+            self.model_btn.get_accessible().set_name("Model settings")
+
+    def composer_key(self, _, event):
+        if event.keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter) and not event.state & Gdk.ModifierType.SHIFT_MASK:
+            if not self.dispatch.active:
+                self.send_message()
+            return True
+        return False
+
+    def attach_files(self):
+        chooser = Gtk.FileChooserDialog(title="Attach documents", transient_for=self,
+                                        action=Gtk.FileChooserAction.OPEN)
+        chooser.add_buttons("_Cancel", Gtk.ResponseType.CANCEL, "_Attach", Gtk.ResponseType.OK)
+        chooser.set_select_multiple(True)
+        if chooser.run() == Gtk.ResponseType.OK:
+            self.add_files(chooser.get_filenames())
+        chooser.destroy()
+
+    def file_drop(self, _, context, x, y, data, info, when):
+        files = [Gio.File.new_for_uri(uri).get_path() for uri in data.get_uris()]
+        accepted = self.add_files(files) if all(files) else False
+        Gtk.drag_finish(context, accepted, False, when)
+
+    def add_files(self, paths):
+        if self.loading_chat is not None:
+            self.notice("Another attachment is being read.")
+            return False
+        if not paths or len(paths) + len(self.attachments) > 8:
+            self.notice("Choose up to eight documents per message.")
+            return False
+        self.loading_chat = chat = self.chat_id
+        self.refresh("Reading attachments…")
+
+        def read():
+            try:
+                added = [read_attachment(p) for p in paths]
+            except (ValueError, OSError) as error:
+                GLib.idle_add(self.finish_files, chat, [], str(error))
+            else:
+                GLib.idle_add(self.finish_files, chat, added, "")
+
+        Thread(target=read, daemon=True).start()
+        return True
+
+    def finish_files(self, chat, added, error):
+        self.loading_chat = None
+        current = self.attachments if chat == self.chat_id else self.drafts[chat][1]
+        if sum(len(item["text"].encode()) for item in current + added) > TEXT_LIMIT:
+            error = "Use at most 48 KB of extracted text per message."
+        if error:
+            self.attachment_errors[chat] = error
+        else:
+            current.extend(added)
+        self.refresh()
+        return False
+
+    def draw_chips(self):
+        for child in self.chips.get_children():
+            self.chips.remove(child)
+        for item in self.attachments:
+            name = item["name"]
+            def remove(attachment=item):
+                self.attachments.remove(attachment)
+                self.draw_chips()
+            chip = action("window-close-symbolic", "Remove " + name, remove, name[:26])
+            chip.set_name("chip")
+            self.chips.add(chip)
+        self.chips.set_no_show_all(not self.attachments)
+        if self.attachments:
+            self.chips.show_all()
+        else:
+            self.chips.hide()
+
+    def notice(self, message):
+        self.status.set_text(message)
+        self.status.set_no_show_all(not message)
+        self.status.set_visible(bool(message))
 
     def configure_accounts(self):
         popup, body = dialog(self, "Provider accounts", "_Save")
@@ -124,10 +376,7 @@ class Desktop(Gtk.Window):
             except (ValueError, OSError) as error:
                 warning.set_text(str(error))
                 continue
-            self.route.remove_all()
-            for name in providers.routes():
-                self.route.append(name, name)
-            self.route.set_active_id("Auto")
+            self.fill_routes()
             break
         popup.destroy()
 
@@ -159,6 +408,7 @@ class Desktop(Gtk.Window):
             temp = path.with_suffix(".tmp")
             temp.write_text(json.dumps([o.get_label() for o in options if o.get_active()]))
             temp.replace(path)
+            self.model_caption()
         popup.destroy()
 
     def build_library(self):
@@ -188,20 +438,73 @@ class Desktop(Gtk.Window):
                     self.projects.append(pid, title)
                     self.projects.set_active_id(pid)
             except ValueError as error:
-                self.status.set_text(str(error))
+                self.notice(str(error))
+        popup.destroy()
+
+    def open_library(self):
+        popup, body = dialog(self, "Project memory")
+        body.pack_start(self.library, True, True, 0)
+        popup.set_default_size(560, 440)
+        popup.show_all()
+        popup.run()
+        body.remove(self.library)
         popup.destroy()
 
     def switch_project(self, *_):
         key = self.projects.get_active_id()
         if not key:
             return
+        self.save_draft()
         self.project_id = int(key)
         (self.folder / "recent-project").write_text(key)
-        self.include.set_active(False)
-        self.composer.get_buffer().set_text("")
-        self.mode.set_active_id("Assisted")
-        self.route.set_active_id("Auto")
+        self.chat_id = None
+        chats = self.store.chats(self.project_id)
+        recent = self.folder / f"recent-chat-{key}"
+        saved = recent.read_text().strip() if recent.is_file() else ""
+        selected = next((c["id"] for c in chats if str(c["id"]) == saved), None)
+        self.open_chat(selected or (chats[0]["id"] if chats else self.store.create_chat(self.project_id)))
+
+    def save_draft(self):
+        if self.chat_id is not None:
+            selection = [combo.get_active_id() for combo in (self.mode, self.route, self.model, self.effort)]
+            self.drafts[self.chat_id] = (content(self.composer), self.attachments, *selection)
+            path = self.folder / f"chat-{self.chat_id}-selection.json"
+            temp = path.with_suffix(".tmp")
+            temp.write_text(json.dumps(selection))
+            temp.replace(path)
+
+    def open_chat(self, key):
+        self.save_draft()
+        self.chat_id = key
+        (self.folder / f"recent-chat-{self.project_id}").write_text(str(key))
+        selection = ["Assisted", "Auto", "Auto", "Auto"]
+        try:
+            saved = json.loads((self.folder / f"chat-{key}-selection.json").read_text())
+            if isinstance(saved, list) and len(saved) == 4 and all(isinstance(v, str) for v in saved):
+                selection = saved
+        except (FileNotFoundError, ValueError):
+            pass
+        text, self.attachments, mode, route, model, effort = self.drafts.get(key, ("", [], *selection))
+        self.composer.get_buffer().set_text(text)
+        if not self.mode.set_active_id(mode):
+            self.mode.set_active_id("Assisted")
+        if not self.route.set_active_id(route):
+            self.route.set_active_id("Auto")
+        if not self.model.set_active_id(model):
+            self.model.set_active_id("Auto")
+        if not self.effort.set_active_id(effort):
+            self.effort.set_active_id("Auto")
         self.refresh()
+        if self.narrow:
+            self.rail.hide()
+        self.composer.grab_focus()
+
+    def new_chat(self):
+        self.open_chat(self.store.create_chat(self.project_id))
+
+    def choose_chat(self, _, selected):
+        if selected and not self.rebuilding and selected.chat_id != self.chat_id:
+            self.open_chat(selected.chat_id)
 
     def refresh(self, note=None):
         items = self.store.memories(self.project_id)
@@ -210,45 +513,99 @@ class Desktop(Gtk.Window):
             self.decisions.append(str(item["id"]), f'{item["subject"]} · #{item["id"]}')
         self.decisions.set_active(0 if items else -1)
         self.correct.set_sensitive(bool(items))
-        turns = self.store.turns(self.project_id)
-        self.turns = {str(t["id"]): t for t in turns}
-        self.history.remove_all()
-        for turn in turns:
-            title = "Needs revision" if turn["stale"] and turn["status"] == "completed" else turn["status"].capitalize()
-            self.history.append(str(turn["id"]), f'#{turn["id"]}   {turn["route"]}   ·   {title}')
-        self.history.set_active(len(turns) - 1)
-        self.show_turn()
-        self.details.set_sensitive(bool(turns))
-        self.include.set_active(False)
-        self.include.set_sensitive(bool(turns))
+        self.rebuilding = True
+        for child in self.chat_list.get_children():
+            self.chat_list.remove(child)
+        for chat in self.store.chats(self.project_id):
+            item = Gtk.ListBoxRow()
+            item.chat_id = chat["id"]
+            caption = label(chat["title"])
+            caption.set_ellipsize(Pango.EllipsizeMode.END)
+            caption.set_max_width_chars(21)
+            item.set_tooltip_text(chat["title"])
+            item.add(caption)
+            self.chat_list.add(item)
+            if item.chat_id == self.chat_id:
+                self.chat_title.set_text(chat["title"])
+                self.chat_list.select_row(item)
+        self.chat_list.show_all()
+        self.rebuilding = False
+        self.turns = self.store.turns(self.project_id, self.chat_id)
+        self.draw_timeline()
+        self.draw_chips()
+        self.model_caption()
         running = bool(self.dispatch.active)
-        self.send.set_sensitive(not running)
-        self.cancel.set_sensitive(running)
+        self.send.set_sensitive(not running and self.loading_chat != self.chat_id)
+        running_here = running and any(turn["id"] == self.dispatch.active[0] for turn in self.turns)
+        for widget in (self.cancel, self.spinner):
+            widget.set_no_show_all(not running_here)
+            widget.set_visible(running_here)
         if running:
             self.spinner.start()
         else:
             self.spinner.stop()
-        self.status.set_text(note or ("Preparing reply…" if running else ""))
+        if self.loading_chat == self.chat_id:
+            note = "Reading attachments…"
+        if not note and running:
+            note = "Preparing reply…" if running_here else "A reply is running in another chat."
+        self.notice(note or self.attachment_errors.pop(self.chat_id, ""))
 
-    def selected_turn(self):
-        return getattr(self, "turns", {}).get(self.history.get_active_id())
+    def draw_timeline(self):
+        for child in self.timeline.get_children():
+            self.timeline.remove(child)
+        for turn in self.turns:
+            question = reading_label(turn["question"], "draft-text")
+            question.set_halign(Gtk.Align.END)
+            self.timeline.pack_start(question, False, False, 0)
+            try:
+                attached = json.loads(turn["context"]).get("attachments", [])
+            except (ValueError, AttributeError):
+                attached = []
+            if attached:
+                names = label(" · ".join(a["name"] for a in attached))
+                names.set_ellipsize(Pango.EllipsizeMode.MIDDLE)
+                names.set_halign(Gtk.Align.END)
+                self.timeline.pack_start(names, False, False, 0)
+            reply = column(6)
+            speaker = turn["route"].split(" · ")[0]
+            if turn.get("model") and turn["model"] != "Auto":
+                speaker += " · " + turn["model"]
+            if turn.get("effort") and turn["effort"] != "Auto":
+                speaker += " · " + turn["effort"]
+            title = label(speaker)
+            title.set_name("speaker")
+            reply.add(title)
+            if turn["stale"] and turn["status"] == "completed":
+                reply.add(label("Needs revision · a cited decision changed"))
+            answer = reading_label(turn["answer"] or turn.get("reason") or "Preparing reply…", "response")
+            answer.get_accessible().set_name("Assistant reply")
+            reply.add(answer)
+            detail = action("dialog-information-symbolic", "View context and sources",
+                            lambda t=turn: self.turn_details(t), "Context & sources")
+            detail.set_halign(Gtk.Align.START)
+            actions = row(detail)
+            if turn["answer"]:
+                def copy(text=turn["answer"]):
+                    Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).set_text(text, -1)
+                actions.add(action("edit-copy-symbolic", "Copy reply", copy))
+            reply.add(actions)
+            self.timeline.add(reply)
+        self.timeline.show_all()
+        self.stage.set_visible_child_name("history" if self.turns else "empty")
+        def bottom():
+            adj = self.stream.get_vadjustment()
+            adj.set_value(max(0, adj.get_upper() - adj.get_page_size()))
+            return False
+        GLib.idle_add(bottom)
 
-    def show_turn(self):
-        turn = self.selected_turn()
-        if not turn:
-            message = "Start a conversation or add a sourced decision."
-        else:
-            state = "Needs revision · a cited decision has changed.\n\n" if turn["stale"] and turn["status"] == "completed" else ""
-            reply = turn["answer"] or turn.get("reason") or turn["status"]
-            message = f'{state}You\n{turn["question"]}\n\n{turn["route"]}\n{reply}'
-        self.transcript.get_buffer().set_text(message)
-
-    def turn_details(self):
-        turn = self.selected_turn()
-        if not turn:
-            return
+    def turn_details(self, turn):
         popup, body = dialog(self, f'Turn #{turn["id"]} · {turn["mode"]}')
-        body.pack_start(label(turn["route"]), False, False, 0)
+        destination = turn["route"]
+        if turn.get("model") and turn["model"] != "Auto":
+            destination = destination.rsplit(" · ", 1)[0] + " · " + turn["model"]
+        if turn.get("effort") and turn["effort"] != "Auto":
+            destination += " · " + turn["effort"]
+        body.pack_start(reading_label(destination, "speaker"), False, False, 0)
         view = textview("Prepared context")
         view.get_buffer().set_text(turn["context"])
         body.pack_start(scroll(view, 185), True, True, 0)
@@ -323,48 +680,67 @@ class Desktop(Gtk.Window):
 
     def prepare(self):
         question = content(self.composer).strip()
+        if not question and self.attachments:
+            question = "Read the attached documents."
         if not question:
-            raise ValueError("Enter a message.")
+            raise ValueError("Enter a message or attach a file.")
         mode = self.mode.get_active_id()
-        choice = self.route.get_active_id()
-        route = providers.resolve_route(mode, choice, question, self.allowed_routes())
+        route = providers.resolve_route(mode, self.route.get_active_id(), question, self.allowed_routes())
         external = route != providers.LOCAL
         facts = self.store.recall(self.project_id, question, public_only=external)
-        parts = [question]
-        previous = self.selected_turn()
+        previous = self.turns[-1] if self.turns else None
         if previous and question.lower().strip(" .!?") in {
                 "continue", "resume", "continue the draft", "retome", "continuar", "retomar"}:
-            previous_facts = [self.store.current_version(self.project_id, mid)
-                              for mid in previous["memory_ids"]]
-            facts = list({m["id"]: m for m in [*previous_facts, *facts]
-                          if not external or not m["private"]}.values())
-        if self.include.get_active() and previous:
-            if previous["stale"] or previous["status"] != "completed":
-                raise ValueError("Choose a completed, current turn to include.")
-            parts.append(f'User-selected earlier turn:\n{previous["question"]}\n{previous["answer"]}')
-        stale = sorted({turn for fact in facts if not external or not fact["private"]
-                        for turn in self.store.stale_turn_ids(self.project_id, fact["id"])})
-        packet = providers.prepare(mode, route, "\n\n".join(parts), facts,
-                                   stale_drafts=stale,
-                                   private_memories=self.store.private_memories(self.project_id))
-        if self.include.get_active() and previous:
-            if packet["route"] != providers.LOCAL and any(
-                    self.store.memory(self.project_id, mid)["private"] for mid in previous["memory_ids"]):
-                raise ValueError("This turn used a local-only decision. Start from current decisions instead.")
-            packet["memory_ids"] = list(dict.fromkeys([*packet["memory_ids"], *previous["memory_ids"]]))
+            prior_facts = [self.store.current_version(self.project_id, mid) for mid in previous["memory_ids"]]
+            facts = list({m["id"]: m for m in [*prior_facts, *facts] if not external or not m["private"]}.values())
+        history = []
+        used = []
+        for turn in self.turns[-4:]:
+            if turn["stale"] or turn["status"] != "completed":
+                continue
+            if external and (turn["mode"] != mode or turn["route"] != route or any(
+                    self.store.memory(self.project_id, mid)["private"] for mid in turn["memory_ids"])):
+                continue
+            prior_question = turn["question"][:900]
+            try:
+                docs = json.loads(turn["context"]).get("attachments", [])
+            except (ValueError, AttributeError):
+                docs = []
+            if docs:
+                snippets = [{"name": doc["name"][:120], "excerpt": doc["text"][:1200]} for doc in docs[:3]]
+                prior_question += "\nEarlier attachment excerpts: " + json.dumps(snippets, ensure_ascii=False)
+            history.append({"question": prior_question, "answer": turn["answer"][:1800]})
+            used.extend(turn["memory_ids"])
+        stale = sorted({tid for fact in facts for tid in self.store.stale_turn_ids(self.project_id, fact["id"])})
+        packet = providers.prepare(mode, route, question, facts, stale_drafts=stale, history=history,
+                                   attachments=self.attachments, private_memories=self.store.private_memories(self.project_id))
+        packet["memory_ids"] = list(dict.fromkeys([*packet["memory_ids"], *used]))
+        packet = providers.apply_model(packet, self.model.get_active_id(), self.effort.get_active_id())
         return question, mode, packet
 
-    def review(self):
+    def send_message(self):
+        if self.loading_chat == self.chat_id or self.dispatch.active:
+            return
         try:
             question, mode, packet = self.prepare()
+            if packet["route"] != providers.LOCAL and not self.confirm_remote(mode, packet):
+                return
+            self.dispatch.start(self.project_id, question, mode, packet, self.refresh, chat_id=self.chat_id)
+            self.composer.get_buffer().set_text("")
+            self.attachments = []
+            self.refresh()
         except (ValueError, RuntimeError, OSError) as error:
-            self.status.set_text(str(error))
-            return
+            self.notice(str(error))
+
+    def confirm_remote(self, mode, packet):
         popup, body = dialog(self, "Review message", "_Send")
-        body.pack_start(label(f'{mode}   ·   {packet["route"]}'), False, False, 0)
-        coverage = label(packet["coverage"])
-        coverage.set_line_wrap(True)
-        body.pack_start(coverage, False, False, 0)
+        destination = packet["route"].rsplit(" · ", 1)[0]
+        for value in (f'{mode} · {destination}', packet.get("effective_model"), packet.get("effective_effort"),
+                      packet["coverage"]):
+            if value:
+                item = label(value)
+                item.set_line_wrap(True)
+                body.pack_start(item, False, False, 0)
         view = textview("Prepared context")
         view.get_buffer().set_text(packet["context"])
         body.pack_start(scroll(view, 200), True, True, 0)
@@ -372,19 +748,14 @@ class Desktop(Gtk.Window):
         popup.show_all()
         accepted = popup.run() == Gtk.ResponseType.OK
         popup.destroy()
-        if accepted:
-            try:
-                self.dispatch.start(self.project_id, question, mode, packet, self.refresh)
-                self.composer.get_buffer().set_text("")
-                self.refresh()
-            except (ValueError, OSError) as error:
-                self.status.set_text(str(error))
+        return accepted
 
     def cancel_reply(self):
         self.dispatch.cancel()
         self.refresh("Reply stopped.")
 
     def close_desktop(self, *_):
+        self.save_draft()
         self.dispatch.cancel()
         self.store.close()
         Gtk.main_quit()

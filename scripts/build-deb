@@ -18,4 +18,4 @@ mkdir -p "$stage/usr/share/doc/recallweave/docs"
 install -m644 docs/*.md "$stage/usr/share/doc/recallweave/docs/"
 chmod 755 "$stage"
 export SOURCE_DATE_EPOCH=1764547200
-dpkg-deb -Zxz --root-owner-group --build "$stage" "$output/recallweave_0.1.0_all.deb"
+dpkg-deb -Zxz --root-owner-group --build "$stage" "$output/recallweave_0.2.0_all.deb"
