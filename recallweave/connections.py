@@ -5,15 +5,14 @@ from pathlib import Path
 import subprocess
 import uuid
 
-from . import accounts, providers
+from . import accounts, ollama, providers
 
 SERVICES = {
     "openai": ("OpenAI", "broker", "cofre-llm", "Text replies through OpenAI Responses."),
-    "gemini": ("Gemini Express", "gemini", "cofre", "Text replies from the Gemini Developer API through the vault-key profile."),
+    "gemini": ("Gemini API", "gemini", "cofre", "Text replies from the Gemini Developer API through the vault-key profile."),
     "jev": ("Jev", "jev", "cofre-llm", "Typed decisions through the policy proxy. Chat routing is separate."),
     "ollama": ("Ollama", "ollama", "llm-local", "Discover installed Gemma models on this computer."),
 }
-GEMMA = ("gemma4-e4b-8k:latest", "gemma4-e4b-16k:latest")
 
 
 def configure_existing_profile(folder):
@@ -31,7 +30,9 @@ def status():
         reference = accounts.REFERENCES[key]
         configured = os.getenv(accounts.SELECTORS[key]) == reference
         state = "Not configured"
-        if configured:
+        if identity == "ollama":
+            state = "Ready to test"
+        elif configured:
             if not os.access(Path.home() / "bin" / helper, os.X_OK):
                 state = "Missing local helper"
             elif identity == "gemini" and not os.access(providers.GEMINI_HELPER, os.X_OK):
@@ -82,15 +83,11 @@ def _check_broker(operation, body):
     return response["result"]
 
 
-def installed_gemma():
-    """Inspect the fixed local inventory without downloading or executing a model."""
-    output = _command([str(Path.home() / "bin" / "llm-local"), "modelos"])
-    names = {line.split()[0] for line in output.splitlines() if line.split()}
-    return [model for model in GEMMA if model in names]
-
-
 def probe(identity):
     """Run a user-triggered check using an allowlisted reference, never project text."""
+    if identity == "ollama":
+        ollama.verify_local_model()
+        return "Local model verified: " + ollama.model_name()
     if identity == "vertex":
         route = _vertex_route()
         if not route:
@@ -118,11 +115,6 @@ def probe(identity):
         if reply.strip().strip(".").upper() != "HARBOR":
             raise ValueError("Gemini did not confirm the synthetic text check.")
         return "Vault API-key text check passed with " + providers.GEMINI_MODEL + "."
-    if identity == "ollama":
-        names = installed_gemma()
-        if not names:
-            raise ValueError("The local Ollama inventory returned no supported Gemma model.")
-        return "Installed locally: " + ", ".join(names) + ". Inventory check only."
     try:
         if identity == "openai":
             result = _check_broker("responses", dict(model=providers.OPENAI_MODEL, store=False, stream=False,

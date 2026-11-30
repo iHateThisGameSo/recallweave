@@ -17,7 +17,8 @@ class ConnectionTests(unittest.TestCase):
         with patch.dict(os.environ, clear=True), patch("subprocess.run", side_effect=AssertionError):
             rows = connections.status()
             self.assertEqual([row["id"] for row in rows], ["openai", "gemini", "jev", "ollama"])
-            self.assertTrue(all(row["state"] == "Not configured" for row in rows))
+            self.assertTrue(all(row["state"] == "Not configured" for row in rows if row["id"] != "ollama"))
+            self.assertEqual(rows[-1]["state"], "Ready to test")
             self.assertEqual(providers.routes(), ["Auto", providers.LOCAL])
 
     def test_profile_upgrade_retains_an_explicit_opt_out(self):
@@ -56,11 +57,9 @@ class ConnectionTests(unittest.TestCase):
             self.assertEqual(providers.routes(), ["Auto", providers.LOCAL])
 
     def test_ollama_discovery_uses_only_the_installed_allowlisted_models(self):
-        output = "NAME ID SIZE\ngemma4-e4b-16k:latest test 6GB\nrandom-cloud:latest test 3GB\n"
-        with patch.dict(os.environ, {"RECALLWEAVE_OLLAMA_PROFILE": "local-gemma"}, clear=True):
-            with patch.object(connections, "_command", return_value=output) as call:
-                self.assertIn("gemma4-e4b-16k:latest", connections.probe("ollama"))
-                self.assertEqual(call.call_args.args[0][-1], "modelos")
+        with patch.dict(os.environ, clear=True), patch.object(connections.ollama, "verify_local_model") as check:
+            self.assertIn(connections.ollama.DEFAULT_MODEL, connections.probe("ollama"))
+            check.assert_called_once_with()
 
     def test_unconfigured_probe_makes_no_external_call(self):
         with patch.dict(os.environ, clear=True), patch.object(connections, "_command", side_effect=AssertionError):
