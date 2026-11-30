@@ -108,6 +108,11 @@ class ModelOptionsTests(unittest.TestCase):
             answer = p.run("Offline", p.LOCAL, packet["context"])
         self.assertIn("Attachment excerpt · Archive.txt: " + text[:400] + "…", answer)
         self.assertNotIn(text, answer)
+        self.assertNotIn("No current facts", answer)
+        followup = p.prepare("Offline", "Auto", "Which document?", [],
+                             history=[{"question": "Read it.", "answer": answer}])
+        self.assertIn("Previous reply · Attachment excerpt · Archive.txt", p.run(
+            "Offline", p.LOCAL, followup["context"]))
         with self.assertRaisesRegex(ValueError, "64 KiB"):
             p.prepare("Authorized", self.vertex, "Reply.", [], attachments=[dict(item, text="x" * p.LIMIT)])
         with self.assertRaisesRegex(ValueError, "invalid text"):

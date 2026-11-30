@@ -360,17 +360,21 @@ def run(mode, route, context, *, model="Auto", effort="Auto"):
     wire_model, wire_effort = _wire_options(route, model, effort)
     if route == LOCAL:
         briefing = json.loads(context)
-        facts = briefing["current_facts"]
-        answer = "\n".join(f"{f['subject']}: {f['value']} [#{f['memory']} · {f['source']}]"
-                         for f in facts) or "No current facts were selected."
+        lines = [f"{f['subject']}: {f['value']} [#{f['memory']} · {f['source']}]"
+                 for f in briefing["current_facts"]]
         stale = briefing.get("drafts_needing_revision", [])
         if stale:
-            answer += "\nDrafts needing revision: " + ", ".join(f"#{turn}" for turn in stale)
+            lines.append("Drafts needing revision: " + ", ".join(f"#{turn}" for turn in stale))
         for item in briefing.get("attachments", []):
             text = item["text"]
             excerpt = text[:400] + ("…" if len(text) > 400 else "")
-            answer += f"\nAttachment excerpt · {item['name']}: {excerpt}"
-        return answer
+            lines.append(f"Attachment excerpt · {item['name']}: {excerpt}")
+        empty = "No current facts were selected."
+        if not lines and briefing.get("history"):
+            previous = briefing["history"][-1]["answer"].removeprefix("Previous reply · ")
+            if previous and previous != empty:
+                lines.append("Previous reply · " + previous[:600] + ("…" if len(previous) > 600 else ""))
+        return "\n".join(lines) or empty
     if mode == "Offline":
         raise ValueError("Offline tasks cannot contact a provider.")
     kind, *identity = _configured()[route]
