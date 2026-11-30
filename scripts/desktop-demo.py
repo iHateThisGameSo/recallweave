@@ -149,6 +149,21 @@ def exercise(ui, route_a, route_b, mode):
     print("The saved briefing matched the preview. The cited revision opened its local source.")
     print(answer, flush=True)
 
+    if mode != "Offline":
+        ui.select("Provider and account", route_b)
+        for share, visible in (("Assisted", False), ("Authorized", True)):
+            ui.select("Privacy mode", share)
+            ui.input("Message", "Send the Harbor deadline to reader@example.org.")
+            ui.click("Review message")
+            dlg = ui.find("dialog", "Review message")
+            briefing = ui.text("Prepared context", dlg)
+            assert ("reader@example.org" in briefing) == visible
+            assert ("[email]" in briefing) != visible
+            ui.click("Cancel", dlg)
+        ui.select("Privacy mode", "Offline")
+        ui.click("Review message")
+        ui.find("label", "Offline tasks can only use local recall.")
+        print("Assisted masked the synthetic email; Authorized preserved it. Offline refused the external route.")
     ui.select("Privacy mode", "Offline")
     ui.select("Provider and account", "Auto")
     killed = Event()

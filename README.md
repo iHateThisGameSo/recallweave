@@ -11,7 +11,7 @@ sudo apt install ./recallweave_0.1.0_all.deb
 recallweave
 ```
 
-You can also open **RecallWeave** from the applications menu. The package contains the Python application and desktop entry. GTK 3, PyGObject, Python 3.11 or later, SQLite FTS5 and libseccomp are provided by the distribution. Connected routes have additional setup.
+You can also open **RecallWeave** from the applications menu. The package contains the Python application and desktop entry. GTK 3, PyGObject, Python 3.11 or later, SQLite FTS5 and libseccomp are provided by the distribution. Choose **Accounts** to identify an existing provider account. See the provider setup guide for keyring and Google Cloud CLI prerequisites.
 
 To try the same package without administrator access on a machine with those dependencies:
 

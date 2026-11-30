@@ -1,9 +1,10 @@
 """Native Linux interface for sourced project conversations."""
 import json
+import os
 
 from gi.repository import GLib
 from .widgets import Gtk, button, column, content, dialog, field, import_source, label, row, scroll, show_text, textview
-from . import providers
+from . import accounts, providers
 from .runtime import Dispatcher, open_profile
 from .store import Store
 
@@ -12,6 +13,7 @@ class Desktop(Gtk.Window):
     def __init__(self, folder):
         super().__init__(title="RecallWeave")
         self.folder = folder
+        accounts.load(folder)
         self.store = Store(folder / "projects.sqlite3")
         self.dispatch = Dispatcher(self.store, GLib.idle_add)
         self.project_id = None
@@ -20,6 +22,7 @@ class Desktop(Gtk.Window):
         self.connect("delete-event", self.close_desktop)
         header = Gtk.HeaderBar(title="RecallWeave", show_close_button=True)
         self.set_titlebar(header)
+        header.pack_end(button("_Accounts…", self.configure_accounts))
         self.projects = Gtk.ComboBoxText()
         self.projects.get_accessible().set_name("Project")
         header.pack_start(self.projects)
@@ -82,6 +85,38 @@ class Desktop(Gtk.Window):
         self.spinner = Gtk.Spinner()
         self.chat.pack_start(row(self.send, self.cancel, self.spinner), False, False, 0)
 
+    def configure_accounts(self):
+        popup, body = dialog(self, "Provider accounts", "_Save")
+        fields = {}
+        for key, title in (("openai_project", "OpenAI _project (Linux keyring)"),
+                           ("google_account", "Google _account (gcloud)"),
+                           ("google_project", "_Vertex project")):
+            entry = Gtk.Entry()
+            entry.set_text(os.getenv(accounts.SELECTORS[key], ""))
+            field(body, title, entry)
+            fields[key] = entry
+        broker = Gtk.CheckButton(label="Use installed OpenAI broker (llm-openai)")
+        broker.set_active(os.getenv(accounts.SELECTORS["broker"]) == "llm-openai")
+        body.pack_start(broker, False, False, 0)
+        warning = label("Enter account and project names. Credentials stay in your keyring or provider CLI.")
+        warning.set_line_wrap(True)
+        body.pack_start(warning, False, False, 0)
+        popup.show_all()
+        while popup.run() == Gtk.ResponseType.OK:
+            values = {k: entry.get_text().strip() for k, entry in fields.items()}
+            values["broker"] = "llm-openai" if broker.get_active() else ""
+            try:
+                accounts.save(self.folder, values)
+            except (ValueError, OSError) as error:
+                warning.set_text(str(error))
+                continue
+            self.route.remove_all()
+            for name in providers.routes():
+                self.route.append(name, name)
+            self.route.set_active_id("Auto")
+            break
+        popup.destroy()
+
     def route_settings(self):
         return self.folder / f"routes-{self.project_id}.json"
 
@@ -93,15 +128,17 @@ class Desktop(Gtk.Window):
         return value if isinstance(value, list) and all(isinstance(v, str) for v in value) else []
 
     def configure_routes(self):
-        popup, body = dialog(self, "Routes allowed for automatic selection", "_Apply")
+        popup, body = dialog(self, "External accounts allowed for Auto", "_Apply")
         current = self.allowed_routes()
         options = []
         for name in providers.routes():
-            if name != "Auto":
+            if name not in ("Auto", providers.LOCAL):
                 option = Gtk.CheckButton(label=name)
                 option.set_active(name in current)
                 body.pack_start(option, False, False, 0)
                 options.append(option)
+        if not options:
+            body.pack_start(label("No external accounts configured."), False, False, 0)
         popup.show_all()
         if popup.run() == Gtk.ResponseType.OK:
             path = self.route_settings()

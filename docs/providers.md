@@ -1,6 +1,6 @@
 # Provider setup and sharing
 
-The default installation can recall sourced facts without an account or network. The destination chooser lists optional routes when their nonsecret selectors are present in the desktop process environment. Select the intended destination for a turn, or add eligible destinations to that project's Auto list. Review the compiled text and destination before sending. Changing the environment requires restarting the desktop.
+The default installation can recall sourced facts without an account or network. The destination chooser lists optional routes after you enter their nonsecret selectors in **Accounts**. The window stores account and project names in your local profile. The environment variables below can also supply them at launch. Select the intended destination for a turn, or add eligible destinations to that project's Auto list. Review the compiled text and destination before sending. Changing the environment requires restarting the desktop.
 
 | Route | Enable for this desktop launch | Required local setup |
 | --- | --- | --- |

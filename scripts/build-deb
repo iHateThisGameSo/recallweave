@@ -14,6 +14,8 @@ install -m644 packaging/recallweave.desktop "$stage/usr/share/applications/"
 install -m644 recallweave/*.py "$stage/usr/lib/recallweave/recallweave/"
 install -m644 LICENSE "$stage/usr/share/doc/recallweave/copyright"
 install -m644 README.md "$stage/usr/share/doc/recallweave/"
+mkdir -p "$stage/usr/share/doc/recallweave/docs"
+install -m644 docs/*.md "$stage/usr/share/doc/recallweave/docs/"
 chmod 755 "$stage"
 export SOURCE_DATE_EPOCH=1764547200
 dpkg-deb -Zxz --root-owner-group --build "$stage" "$output/recallweave_0.1.0_all.deb"
