@@ -10,6 +10,12 @@ from recallweave import providers as p
 
 class HandoffTests(unittest.TestCase):
     def setUp(self):
+        # A CI worker may use an ephemeral UID with no passwd entry or broker.
+        home = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.object(Path, "home", return_value=Path(home)))
+        installed = Path(home) / "bin" / "cofre-llm"
+        installed.parent.mkdir()
+        installed.touch()
         environment = patch.dict(os.environ, {
             "RECALLWEAVE_OPENAI_PROFILE": "llm-openai",
             "RECALLWEAVE_VERTEX_ACCOUNT": "tester@example.org",

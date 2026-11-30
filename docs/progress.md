@@ -16,7 +16,7 @@ The host checkout used as a behavioral reference declares its packages UNLICENSE
 
 The runtime is one local inference process per turn. Plaintext SQLite and local copies of imported UTF-8 documents are part of the user's profile. The pilot has no secure deletion, encrypted sync, automatic updates or archival compliance claim. The 90% grounded recall, 30% time saving and week-two retention targets remain proposed. Multilingual evaluations with independent participants, deletion and verified restoration across devices remain future work.
 
-Official CI requires project enrollment on the owner's Glenn infrastructure. The current controller enforces private repository visibility. Public-source admission requires a separately reviewed change to the controller or a decision by its owner. No CI workflow is activated that can select another runner.
+The owner authorized a source-bound public CI path exclusively on Glenn. The native product gate builds and verifies the package from a read-only tree. Controller admission, deployment, an actual Glenn receipt and release integration have separate evidence. GitHub Actions stays disabled. See [native CI](native-ci.md).
 
 ## Reproducing the graphical acceptance
 

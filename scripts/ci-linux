@@ -1,0 +1,6 @@
+#!/bin/sh
+# Run the synthetic release checks inside the controller's disposable Linux job.
+set -eu
+cd -- "$(dirname -- "$0")/.."
+export PATH=/usr/bin:/bin LC_ALL=C.UTF-8 PYTHONDONTWRITEBYTECODE=1
+exec /usr/bin/python3 -I -B scripts/ci_linux.py "$@"
