@@ -73,7 +73,8 @@ class IdentityRetrievalTests(unittest.TestCase):
         self.assertEqual(self.store.recall(project, "Como me chamo?"), [])
 
     def test_turn_wide_opt_out_excludes_facts_and_suggestions(self):
-        for directive in ("Do not remember this.", "Não guarde isso."):
+        for directive in ("Do not remember this.", "Não guarde isso.", "Do not remember my city.",
+                          "Don't save this to memory.", "Não guarde esta informação."):
             project = self.store.project(directive)
             chat = self.store.create_chat(project)
             source = "I live in Bristol."
