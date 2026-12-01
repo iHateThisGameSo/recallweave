@@ -13,12 +13,11 @@ class ModelRoleTests(unittest.TestCase):
     def setUp(self):
         environment = patch.dict(os.environ, {
             "RECALLWEAVE_OPENAI_PROFILE": "llm-openai",
-            "RECALLWEAVE_VERTEX_PROJECT": "test-harbor",
-            "RECALLWEAVE_VERTEX_ACCOUNT": "reader@example.org",
+            providers.AGY_ACCOUNT: "personal-" + "a" * 24,
         }, clear=True)
         environment.start()
         self.addCleanup(environment.stop)
-        self.openai, self.vertex = providers.routes()[2:]
+        self.openai, self.other = providers.routes()[2:]
         self.old = "gpt-6.1-sol"
         self.new = "gpt-6.2-sol"
         self.reversed = {self.openai: {"champion": self.old, "contenders": [self.new]}}
@@ -26,15 +25,14 @@ class ModelRoleTests(unittest.TestCase):
     def test_defaults_match_catalog_and_route_remains_stable_after_override(self):
         expected = {"champion": self.new, "contenders": [self.old], "use_for": model_roles.OPENAI_USE}
         self.assertEqual(model_roles.resolve(self.openai, {}), expected)
-        self.assertEqual(model_roles.defaults(self.vertex),
-                         {"champion": "gemini-4-argon", "contenders": ["gemini-3.7-flash"],
-                          "use_for": model_roles.GOOGLE_USE})
+        self.assertEqual(model_roles.defaults(self.other), {"champion": providers.AGY_MODEL, "contenders": [],
+                                                           "use_for": model_roles.GOOGLE_USE})
         overridden = model_roles.resolve(self.openai, self.reversed)
         self.assertEqual(overridden, {**self.reversed[self.openai], "use_for": model_roles.OPENAI_USE})
         overridden["contenders"].clear()
         self.assertEqual(self.reversed[self.openai]["contenders"], [self.new])
-        self.assertEqual(providers.routes()[2:], [self.openai, self.vertex])
-        self.assertEqual(model_roles.resolve(self.vertex, self.reversed), model_roles.defaults(self.vertex))
+        self.assertEqual(providers.routes()[2:], [self.openai, self.other])
+        self.assertEqual(model_roles.resolve(self.other, self.reversed), model_roles.defaults(self.other))
 
     def test_malformed_and_unsupported_roles_fail_closed(self):
         for entry in (None, {}, {"champion": self.new, "contenders": self.old},
@@ -57,7 +55,7 @@ class ModelRoleTests(unittest.TestCase):
             turn = store.begin(project, question, "Auto", "Assisted", "{}", [], chat_id=chat)
             request = dict(project=project, chat=chat, turn=turn, question=question, attachments=list(attachments),
                            mode="Assisted", selected="Auto", model="Auto", effort="Auto", protect_contextual=[],
-                           allowed=[self.openai, self.vertex] if allowed is None else allowed,
+                           allowed=[self.openai, self.other] if allowed is None else allowed,
                            model_roles=self.reversed if overrides is None else overrides)
             def plan(connection, messages, kind, *, structured):
                 self.assertEqual(kind, "plan")
@@ -89,7 +87,12 @@ class ModelRoleTests(unittest.TestCase):
         system_one.assert_called_once_with("draft_memo", {"c1": "technical_writing", "c2": "source_analysis"})
         self.assertIn("System One (Jev)", self.trace)
         self.assertNotIn(self.trace, call.args[2])
-        external = [row for row in self.planner_input["routes"].values() if row["model"] in (self.new, self.old)]
+        info = json.loads(call.args[2])["recallweave"]
+        self.assertEqual(info["responder"], self.old)
+        self.assertEqual(info["system_one"], "Jev selected the champion")
+        self.assertEqual(info["connection"], "OpenAI")
+        self.assertNotIn("llm-openai", json.dumps(info))
+        external = [row for row in self.planner_input["routes"].values() if row["destination"] == self.openai.rsplit(" · ", 1)[0]]
         self.assertEqual([(row["role"], row["model"]) for row in external],
                          [("champion", self.old), ("contender", self.new)])
         self.assertTrue(all(self.old not in row["destination"] for row in external))

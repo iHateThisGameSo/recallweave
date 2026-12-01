@@ -18,8 +18,7 @@ class HandoffTests(unittest.TestCase):
         installed.touch()
         environment = patch.dict(os.environ, {
             "RECALLWEAVE_OPENAI_PROFILE": "llm-openai",
-            "RECALLWEAVE_VERTEX_ACCOUNT": "tester@example.org",
-            "RECALLWEAVE_VERTEX_PROJECT": "sample-lab",
+            "RECALLWEAVE_OPENAI_PROJECT": "proj_harbor",
         }, clear=True)
         environment.start()
         self.addCleanup(environment.stop)
@@ -69,7 +68,7 @@ class HandoffTests(unittest.TestCase):
         del unknown["private"]
         self.assertEqual(p.prepare("Assisted", self.a, "Question", [unknown])["memory_ids"], [])
         reviewed = p.prepare("Authorized", self.b, "Question", [])["context"]
-        with patch.dict(os.environ, {"RECALLWEAVE_VERTEX_PROJECT": "other-project"}):
+        with patch.dict(os.environ, {"RECALLWEAVE_OPENAI_PROJECT": "proj_other"}):
             with self.assertRaises(ValueError):
                 p.run("Authorized", self.b, reviewed)
 
@@ -104,16 +103,15 @@ class HandoffTests(unittest.TestCase):
                 self.assertNotIn("Elara", supplied["context"])
 
     def test_cloud_transport_receives_only_reviewed_text_at_fixed_host(self):
-        response = {"candidates": [{"finishReason":"STOP", "content":{"parts":[{"text":"ready"}]}}]}
+        response = {"status": "completed", "output": [{"type": "message", "content": [
+            {"type": "output_text", "text": "ready"}]}]}
         with patch.object(p, "_curl_with_custodian", return_value=response) as transport:
             preview = p.prepare("Assisted", self.b, "Confirm day.", [self.mem])
             self.assertEqual(p.run("Assisted", self.b, preview["context"]), "ready")
             cmd, env, url, headers, body = transport.call_args.args
-            self.assertEqual(cmd[1:4], ["auth", "print-access-token", "tester@example.org"])
-            self.assertEqual(env["CLOUDSDK_ACTIVE_CONFIG_NAME"], "NONE")
-            self.assertEqual(url, "https://aiplatform.googleapis.com/v1/projects/sample-lab/"
-                                  "locations/global/publishers/google/models/gemini-3.7-flash:generateContent")
-            self.assertEqual(body["contents"][0]["parts"], [{"text": preview["context"]}])
+            self.assertEqual(cmd[-1], "proj_harbor")
+            self.assertEqual(url, "https://api.openai.com/v1/responses")
+            self.assertEqual(body["input"], preview["context"])
             self.assertNotIn("tools", body)
 
     def test_malformed_config_cannot_redirect(self):

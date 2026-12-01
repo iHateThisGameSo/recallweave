@@ -8,16 +8,13 @@ from . import providers
 SELECTORS = {
     "openai_project": "RECALLWEAVE_OPENAI_PROJECT",
     "broker": "RECALLWEAVE_OPENAI_PROFILE",
-    "google_account": "RECALLWEAVE_VERTEX_ACCOUNT",
-    "google_project": "RECALLWEAVE_VERTEX_PROJECT",
-    "gemini": "RECALLWEAVE_GEMINI_PROFILE",
     "jev": "RECALLWEAVE_JEV_PROFILE",
     "ollama": "RECALLWEAVE_OLLAMA_PROFILE",
 }
 
 
 REFERENCES = {
-    "broker": "llm-openai", "gemini": "express-gemini-api-key",
+    "broker": "llm-openai",
     "jev": "llm-jev-proxy", "ollama": "local-gemma",
 }
 
@@ -25,12 +22,8 @@ REFERENCES = {
 def validate(values):
     if set(values) - set(SELECTORS) or not all(isinstance(v, str) for v in values.values()):
         raise ValueError("Only named account selectors can be saved.")
-    for key, pattern in (("openai_project", providers.OPENAI_PROJECT),
-                         ("google_account", providers.ACCOUNT), ("google_project", providers.PROJECT)):
-        if values.get(key) and not pattern.fullmatch(values[key]):
-            raise ValueError("Check the project and account names. Enter selectors only.")
-    if bool(values.get("google_account")) != bool(values.get("google_project")):
-        raise ValueError("Enter both the Google account and its Vertex project.")
+    if values.get("openai_project") and not providers.OPENAI_PROJECT.fullmatch(values["openai_project"]):
+        raise ValueError("Enter a valid OpenAI project selector.")
     for key, reference in REFERENCES.items():
         if values.get(key, "") not in ("", reference):
             raise ValueError("Unknown connection reference.")

@@ -64,3 +64,11 @@ The normal worker loads a versioned planner policy on every turn. The desktop ex
 ## 0.2.6 · Previous chat navigation
 
 The sidebar retains each conversation row while its title, selection and reply change. Previously, selecting a saved chat rebuilt the list inside GTK’s selection callback and removed the row still handling the click. Wide layouts retain sidebar focus during navigation so the arrow keys can continue moving between chats.
+
+## 0.2.7 · Google route policy and local chat
+
+Removed the Gemini Developer API and Google Cloud Vertex chat routes, including their Settings probes and the packaged key helper. Older project routing preferences cannot re-enable them. The prior 0.2.3 default selected Argon as the project champion even when the connection label showed Flash.
+
+A native AGY personal Google AI Pro session on Linux acknowledged Gemini 4 Hydrogen at low effort and answered a synthetic text request. The authentication proxy closed before submitting the prompt.
+
+A visible GTK test on Linux recovered a fictional author's name and update preference in a fresh chat after a process restart. Both facts had literal evidence from the original turn and the new briefing had empty chat history. A local-only audio attachment displayed Whisper's full transcript. The app now supplies the identity of the answering model to the responder and groups streaming updates after the first visible fragment.

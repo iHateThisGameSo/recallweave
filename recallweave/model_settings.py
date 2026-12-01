@@ -7,6 +7,8 @@ from .widgets import Gtk, column, field, label
 
 def destination_name(route):
     # The full ID is persisted by previous versions in routing, privacy and history.
+    if route.startswith(providers.AGY_PREFIX):
+        return "Gemini · AGY OAuth"
     name = route.rsplit(" · ", 1)[0]
     return name.split("#", 1)[0] if route.startswith(providers.CODEX_PREFIX) else name
 

@@ -109,6 +109,33 @@ def _fold(text):
     return "".join(c for c in unicodedata.normalize("NFKD", text.casefold()) if not unicodedata.combining(c))
 
 
+_PREFERENCE = re.compile(
+    r"(?:(?:for|para) (?P<scope>[^,.:;!?\n]{1,80}),\s*)?(?:i prefer|(?:eu )?prefiro) (?P<value>[^.;!?\n]+)[.!]?"
+)
+_PREFERENCE_LABELS = {"preference", "preferences", "preferencia", "preferencias"}
+_PREFERENCE_MODIFIERS = {"a", "as", "at", "da", "das", "de", "do", "dos", "for", "in", "my", "of", "para",
+                         "personal", "pessoal", "the", "user", "usuario"}
+_REPORTED = re.compile(r"\b(?:roleplay|role.play|fiction|fictional|character|translate|translation|quote|"
+                       r"letter|template|pretend|suppose|imagine|example|said|says|wrote|writes|personagem|traduza|traducao|citacao|"
+                       r"carta|finja|suponha|exemplo|disse|diz|escreveu)\b")
+
+
+def _grounded_preference(sentence, topic, value, preceding):
+    match = _PREFERENCE.fullmatch(sentence.strip())
+    if (not match or match["value"].strip() != value or preceding.rstrip().endswith(":")
+            or _REPORTED.search(_fold(preceding))):
+        return False
+    # Model labels can use snake_case. Every substantive qualifier must come
+    # from the user's stated scope; a preference for tea does not prove a job title.
+    labels = set(re.findall(r"[^\W_]+", topic))
+    if not labels & _PREFERENCE_LABELS:
+        return False
+    qualifiers = labels - _PREFERENCE_LABELS - _PREFERENCE_MODIFIERS
+    scope = set(re.findall(r"[^\W_]+", match["scope"] or ""))
+    return {word.removesuffix("s") for word in qualifiers} == {
+        word.removesuffix("s") for word in scope - _PREFERENCE_MODIFIERS}
+
+
 def _expressly_asserted(question, evidence, subject, value):
     start = question.index(evidence)
     # An extractor must not hide a conditional or a negation by quoting only
@@ -123,6 +150,8 @@ def _expressly_asserted(question, evidence, subject, value):
     quote, topic, val = map(_fold, (evidence, subject, value))
     if any(ch in sentence for ch in ('"', '“', '”', '`')):
         return False
+    if _grounded_preference(sentence, topic, val, question[:start]):
+        return True
     topic_match = re.search(r"(?<!\w)" + re.escape(topic) + r"(?!\w)", quote)
     for value_match in re.finditer(r"(?<!\w)" + re.escape(val) + r"(?!\w)", quote):
         prefix = quote[:value_match.start()]

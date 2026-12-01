@@ -35,6 +35,7 @@ class Desktop(Gtk.Window):
         self.drafts = {}
         self.narrow = False
         self.live_text = {}
+        self.live_flush = 0
         self.set_default_size(1040, 720)
         self.connect("delete-event", self.close_desktop)
         theme_path = folder / "theme"
@@ -456,14 +457,9 @@ class Desktop(Gtk.Window):
         body = column(6)
         advanced.add(body)
         conn_tab.add(advanced)
-        fields = {}
-        for key, title in (("openai_project", "OpenAI _project (Linux keyring)"),
-                           ("google_account", "Google _account (gcloud)"),
-                           ("google_project", "_Vertex project")):
-            entry = Gtk.Entry()
-            entry.set_text(os.getenv(accounts.SELECTORS[key], ""))
-            field(body, title, entry)
-            fields[key] = entry
+        project_entry = Gtk.Entry()
+        project_entry.set_text(os.getenv(accounts.SELECTORS["openai_project"], ""))
+        field(body, "OpenAI _project (Linux keyring)", project_entry)
         warning = label("")
         warning.set_line_wrap(True)
         container.pack_start(warning, False, False, 0)
@@ -493,7 +489,7 @@ class Desktop(Gtk.Window):
         memory.add(button("Project memory", self.open_library))
         popup.show_all()
         while popup.run() == Gtk.ResponseType.OK:
-            values = {k: entry.get_text().strip() for k, entry in fields.items()}
+            values = {"openai_project": project_entry.get_text().strip()}
             values.update({k: accounts.REFERENCES[k] if ctrl.get_active() else "" for k, ctrl in bind.items()})
             try:
                 accounts.validate(values)
@@ -711,7 +707,22 @@ class Desktop(Gtk.Window):
         if self.loading_chat == self.chat_id:
             note = self.loading_status
         if not note and running:
-            note = "Preparing reply…" if running_here else "A reply is running in another chat."
+            if running_here:
+                turn = next(t for t in self.turns if t["id"] == self.dispatch.active[0])
+                trace = turn.get("planner_trace") or ""
+                if trace:
+                    path = ["Gemma" if trace.startswith("Gemma") else "Local planner"]
+                    if "System One (Jev)" in trace:
+                        path.append("System One (Jev)")
+                    elif "System One (no selection)" in trace:
+                        path.append("System One (no selection)")
+                    provider = turn["route"].split(" · ", 1)[0]
+                    path.append(turn["model"] if turn["route"] == providers.LOCAL else f"{provider} · {turn['model']}")
+                    note = "Responding · " + " → ".join(path)
+                else:
+                    note = f"Planning locally · {ollama.model_name()}"
+            else:
+                note = "A reply is running in another chat."
         self.notice(note or self.attachment_errors.pop(self.chat_id, ""))
 
     def draw_timeline(self):
@@ -891,9 +902,21 @@ class Desktop(Gtk.Window):
         if event.get("ready"):
             self.refresh()
         elif "text" in event:
+            first_chunk = turn not in self.live_text
             self.live_text[turn] = self.live_text.get(turn, "") + event["text"]
             if getattr(self, "live_turn", None) == turn:
-                self.live_label.set_text(self.live_text[turn])
+                if first_chunk:
+                    self.live_label.set_text(self.live_text[turn])
+                elif not self.live_flush:
+                    self.live_flush = GLib.timeout_add(40, self.flush_live_text)
+
+    def flush_live_text(self):
+        self.live_flush = 0
+        # A refresh can switch chats or replace the pending row before the timer fires.
+        turn = self.live_turn
+        if turn is not None and turn in self.live_text:
+            self.live_label.set_text(self.live_text[turn])
+        return False
 
     def cancel_reply(self):
         self.dispatch.cancel()
@@ -924,8 +947,31 @@ def main():
         account = None
     if account:
         os.environ[providers.CODEX_ACCOUNT] = account
+    os.environ.pop(providers.AGY_ACCOUNT, None)
     window = Desktop(folder)
     window.show_all()
+
+    def discover_agy():
+        from . import agy_session
+        try:
+            account = agy_session.local_identity()
+        except (ValueError, OSError):
+            return
+        if account:
+            GLib.idle_add(enable_agy, account)
+
+    def enable_agy(account):
+        os.environ[providers.AGY_ACCOUNT] = account
+        selected = window.route.get_active_id() or "Auto"
+        model, effort = window.model.get_active_id(), window.effort.get_active_id()
+        window.fill_routes(selected)
+        if model:
+            window.model.set_active_id(model)
+        if effort:
+            window.effort.set_active_id(effort)
+        return False
+
+    Thread(target=discover_agy, daemon=True).start()
     try:
         Gtk.main()
     finally:
