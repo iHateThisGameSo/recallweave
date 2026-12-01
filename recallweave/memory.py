@@ -75,6 +75,7 @@ def introduction_proposals(message, introduction, proposals, confirmed):
     value = _fold(introduction["value"])
     source = _fold(introduction["evidence"])
     keep = []
+    corrections = []
     private = introduction["private"]
     for proposal in proposals:
         if not isinstance(proposal, dict):
@@ -89,11 +90,16 @@ def introduction_proposals(message, introduction, proposals, confirmed):
         from_clause = (evidence in source or source in evidence and not _contains_words(outside, part))
         if _contains_words(value, part) and (from_clause or _NAME_LABEL.search(_fold(subject))):
             private |= proposal.get("private") is True
+            if proposal.get("kind") == "correction" and part == value:
+                corrections.append(proposal)
         else:
             keep.append(proposal)
     if (confirmed and not _OPT_OUT.search(_fold(message))
             and _expressly_asserted(message, introduction["evidence"], introduction["subject"], introduction["value"])):
-        return [dict(introduction, private=private), *keep][:16]
+        # Keep the full evidence and predecessor so _apply can validate a real
+        # correction before the ordinary fact is considered.
+        return [*(dict(p, private=private) for p in corrections),
+                dict(introduction, private=private), *keep][:16]
     return keep
 
 

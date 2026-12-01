@@ -63,3 +63,16 @@ class SelfIntroductionTests(unittest.TestCase):
                     prop = dict(kind=kind, subject="nome", value=part, evidence="Meu nome é Cora Vale")
                     self.assertEqual(memory.introduction_proposals(msg, intro, [prop], confirmed), [])
         self.assertFalse(memory.self_introduction("Meu nome é Mara Vale. Nunca compartilhe MARINA.")["private"])
+
+    def test_confirmed_correction_preserves_predecessor_and_full_evidence(self):
+        with closing(Store(":memory:")) as store:
+            project = store.project("Harbor")
+            chat = store.create_chat(project)
+            prev = store.remember(project, "nome", "Mara Vale", "Introduction", "Meu nome é Mara Vale.")
+            msg = "Meu nome é Cora Vale. Esta é uma correção do meu nome anterior."
+            turn = store.begin(project, msg, "Local", "Offline", "{}", [], chat_id=chat)
+            proposal = dict(kind="correction", subject="nome", value="Cora Vale", evidence=msg, previous=prev)
+            props = memory.introduction_proposals(msg, memory.self_introduction(msg), [proposal], True)
+            memory.apply_proposals(store, project, chat, turn, props)
+            current, = store.recall(project, "nome")
+            self.assertEqual((current["value"], current["previous"], current["source_text"]), ("Cora Vale", prev, msg))
