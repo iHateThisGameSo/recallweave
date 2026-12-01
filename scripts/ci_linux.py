@@ -17,6 +17,11 @@ import unittest
 # Review inventory changes together with the test coverage they replace.
 REQUIRED_TESTS = frozenset((
     "test_accounts.AccountTests.test_persist_selectors_and_validate_before_changing_profile",
+    "test_audio.AudioTests.test_spoken_introduction_is_attachment_data_not_user_identity",
+    "test_audio.AudioTests.test_worker_timeout_decode_and_speech_errors_do_not_retry",
+    "test_orchestrator.OrchestrationTests.test_audio_only_auto_returns_exact_local_transcript_without_external_dispatch",
+    "test_orchestrator.OrchestrationTests.test_identity_question_does_not_inherit_guest_citation_or_chat_history",
+    "test_identity_retrieval.IdentityRetrievalTests.test_turn_wide_opt_out_excludes_facts_and_suggestions",
     "test_attachments.AttachmentTests.test_docx_extracts_body_paragraphs_and_tables_only",
     "test_attachments.AttachmentTests.test_docx_limits_and_forbidden_doctype",
     "test_attachments.AttachmentTests.test_missing_pdf_utility_fails_explicitly",
@@ -87,7 +92,7 @@ REQUIRED_TESTS = frozenset((
     "test_providers.HandoffTests.test_cloud_transport_receives_only_reviewed_text_at_fixed_host",
     "test_providers.HandoffTests.test_curl_declines_redirect_without_resubmission",
     "test_providers.HandoffTests.test_explicit_private_rows_stay_local",
-    "test_providers.HandoffTests.test_local_ranking_and_same_provider_account_tie",
+    "test_providers.HandoffTests.test_multiple_auto_destinations_require_chat_planner",
     "test_providers.HandoffTests.test_malformed_config_cannot_redirect",
     "test_providers.HandoffTests.test_modes_and_auto",
     "test_providers.HandoffTests.test_offline_executes_without_processes",
@@ -102,6 +107,11 @@ REQUIRED_TESTS = frozenset((
     "test_store.StoreTest.test_private_history_and_transitive_draft_links",
     "test_store.StoreTest.test_project_scope_homonyms_and_historical_source",
     "test_store.StoreTest.test_repeat_and_conflicting_corrections",
+    "test_model_roles.ModelRoleTests.test_missing_policy_stops_before_model_or_dispatch",
+    "test_system_one.SystemOneTests.test_only_closed_categories_and_ids_cross_boundary",
+    "test_system_one.SystemOneTests.test_unknown_delivery_is_not_replayed_and_diagnostics_omit_payload",
+    "test_identity_retrieval.IdentityRetrievalTests.test_bilingual_questions_return_only_the_authors_sourced_name",
+    "test_identity_retrieval.IdentityRetrievalTests.test_current_version_project_privacy_and_conflicting_identities",
     "test_self_introduction.SelfIntroductionTests.test_compound_request_survives_restart_without_history",
     "test_self_introduction.SelfIntroductionTests.test_literal_candidate_uses_only_unambiguous_first_person_words",
     "test_store.StoreTest.test_search_noise_and_result_limit",
@@ -134,6 +144,7 @@ def sha(path):
 
 def inspect_package(package, root):
     files = {
+        "usr/lib/recallweave/recallweave/policy/AGENTS.md": root / "recallweave/policy/AGENTS.md",
         "usr/bin/recallweave": root / "packaging/recallweave",
         "usr/libexec/recallweave/gemini": root / "packaging/recallweave-gemini",
         "usr/share/applications/recallweave.desktop": root / "packaging/recallweave.desktop",

@@ -29,3 +29,5 @@ The SQLite file and its derivatives are plaintext under the user's private Linux
 ### Self-introductions in drafting requests
 
 For a sentence that directly introduces its author in English or Portuguese, the local planner separately confirms whether the name belongs to the author. It considers the current user message, including the surrounding request, in the same planning pass. A confirmed literal clause can enter project memory even when the model returns an empty general memory list. The memory records the source turn. In a new chat within the project the local responder can retrieve that fact with an empty history. Earlier turns are not re-indexed by this change.
+
+Personal name questions in Portuguese and English retrieve the current name supported by the author’s own declaration in this project. Another person’s introduction in a file or transcript is not evidence of the author’s identity. If eligible declarations disagree, the identity lookup returns no name. Turn details show the planner rule revision and any System One arbitration separately from the dispatched text.

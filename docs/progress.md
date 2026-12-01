@@ -56,3 +56,7 @@ A second end-to-end GTK check enabled the ChatGPT subscription, the OpenAI API a
 ### Offline name recall (0.2.4)
 
 A self-introduction in a drafting request could leave the general memory list empty. The local planner now considers the literal self-introduction separately. The captured fact retains its source and can be retrieved from a new chat in the same project.
+
+## 0.2.5 · Gemma policy, System One and local transcription
+
+The normal worker loads a versioned planner policy on every turn. The desktop exposes that policy in Settings → Routing and records its fingerprint in turn details. System One uses Jev with anonymous task and capability classes. A signed-in Codex subscription answered an implicit mixed analysis and memo request after Gemma selected arbitration. A new Offline chat with a reopened database answered “Como me chamo?” from the original declaration alone. User-selected audio uses local Whisper. The installed policy covers how to handle the transcript, speaker attribution, privacy and memory. General reliability and transcription quality across real speakers remain for dogfooding.

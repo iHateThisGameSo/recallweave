@@ -10,7 +10,7 @@ from . import accounts, ollama, providers
 SERVICES = {
     "openai": ("OpenAI", "broker", "cofre-llm", "Text replies through OpenAI Responses."),
     "gemini": ("Gemini API", "gemini", "cofre", "Text replies from the Gemini Developer API through the vault-key profile."),
-    "jev": ("Jev", "jev", "cofre-llm", "Typed decisions through the policy proxy. Chat routing is separate."),
+    "jev": ("Jev", "jev", "cofre-llm", "Arbitrates between eligible Auto destinations using anonymous task and capability classes."),
     "ollama": ("Ollama", "ollama", "llm-local", "Discover installed Gemma models on this computer."),
 }
 

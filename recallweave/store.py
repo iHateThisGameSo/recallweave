@@ -8,8 +8,10 @@ import re
 import secrets
 import sqlite3
 from threading import RLock
+import unicodedata
 
 from .boundary import ensure_persistable
+from .memory import self_introduction
 
 
 _SCHEMA = """
@@ -87,6 +89,25 @@ _COLUMNS = "v.id, v.subject, v.value, v.source_title, v.source_text, v.private, 
 _STOP = set("a an and are as at be by can did do does for from how i in is it me of on or our should the this to was we what when where which who why will with you".split())
 
 
+# A complete personal question may have no words in common with its source.
+# Other requests retain lexical search, including questions about someone else's name.
+_PERSONAL_NAME_QUERY = re.compile(
+    r"(?:what(?: is|'s) my (?:full )?name|do you (?:know|remember) my (?:full )?name|"
+    r"what am i called|como (?:eu )?me chamo|qual (?:[eé] )?(?:o )?meu nome(?: completo)?|"
+    r"(?:voc[eê] )?(?:sabe (?:o )?|lembra (?:d[oe] |o )?)meu nome(?: completo)?)"
+    r"[?!.]*(?: (?:(?:please )?cite (?:the |your |its )?source|cite a (?:fonte|origem(?: da informa[çc][ãa]o)?))[.!]?)?"
+)
+_NAME_SUBJECTS = ("name", "my name", "user name", "full name", "nome", "meu nome", "nome completo",
+                  "nome do usuário", "nome do usuario")
+
+
+def personal_name_query(query):
+    if len(query) > 240:
+        return False
+    text = " ".join(unicodedata.normalize("NFC", query).casefold().replace("’", "'").split())
+    return _PERSONAL_NAME_QUERY.fullmatch(text) is not None
+
+
 def _required(text, name):
     if not isinstance(text, str) or not text.strip():
         raise ValueError(f"{name} is required.")
@@ -134,7 +155,7 @@ class Store:
         db = self._db
         columns = {row["name"] for row in db.execute("PRAGMA table_info(turns)")}
         for name, definition in (("chat_id", "INTEGER REFERENCES chats(id)"),
-                                 ("model", "TEXT"), ("effort", "TEXT"), ("public_answer", "TEXT"), ("plan_bound", "INTEGER NOT NULL DEFAULT 0")):
+                                 ("model", "TEXT"), ("effort", "TEXT"), ("public_answer", "TEXT"), ("planner_trace", "TEXT"), ("plan_bound", "INTEGER NOT NULL DEFAULT 0")):
             if name not in columns:
                 db.execute(f"ALTER TABLE turns ADD COLUMN {name} {definition}")
         db.execute("CREATE INDEX IF NOT EXISTS turns_by_chat ON turns(chat_id, project_id, id)")
@@ -326,6 +347,27 @@ class Store:
         return version
 
     def recall(self, project_id, query, *, public_only=False):
+        if personal_name_query(query):
+            # A first-person sentence in an imported letter is not evidence about
+            # this user. Require a saved proposal sourced from their own turn.
+            placeholders = ", ".join("?" for _ in _NAME_SUBJECTS)
+            with self._lock:
+                rows = self._db.execute(f"""SELECT {_COLUMNS} FROM versions v
+                    WHERE v.project_id=? AND v.subject COLLATE NOCASE IN ({placeholders})
+                    AND {_NO_SUCCESSOR}
+                    AND EXISTS (SELECT 1 FROM proposals p WHERE p.project_id=v.project_id
+                        AND p.version_id=v.id AND p.status='saved' AND p.evidence=v.source_text)
+                    ORDER BY v.id DESC""", (project_id, *_NAME_SUBJECTS))
+                match = None
+                for row in rows:
+                    introduction = self_introduction(row["source_text"])
+                    if not introduction or introduction["value"].casefold() != row["value"].casefold():
+                        continue
+                    if match is None:
+                        match = row
+                    elif match["value"].casefold() != row["value"].casefold():
+                        return []
+                return [_memory(match)] if match is not None and not (public_only and match["private"]) else []
         terms = dict.fromkeys(re.findall(r"[^\W_]+", query[:2048].casefold()))
         words = [term for term in terms if term not in _STOP][:16]
         if not words:
@@ -394,7 +436,8 @@ class Store:
             model = _required(model, "Model")
         if effort is not None:
             effort = _required(effort, "Effort")
-        ensure_persistable(packet["context"])
+        trace = packet.get("planner_trace")
+        ensure_persistable(packet["context"], trace)
         context = json.dumps(packet["context"], ensure_ascii=False, sort_keys=True, allow_nan=False)
         versions = list(dict.fromkeys(packet["memory_ids"]))
         with self._write() as db:
@@ -409,12 +452,12 @@ class Store:
             if turn["plan_bound"]:
                 previous = [r[0] for r in db.execute(
                     "SELECT version_id FROM turn_versions WHERE turn_id=? ORDER BY position", (turn_id,))]
-                if (previous != versions or (turn["route"], turn["model"], turn["effort"], turn["context"])
-                        != (route, model, effort, context)):
+                if (previous != versions or (turn["route"], turn["model"], turn["effort"], turn["context"], turn["planner_trace"])
+                        != (route, model, effort, context, trace)):
                     raise ValueError("This turn already has a different dispatch plan.")
                 return
-            db.execute("UPDATE turns SET route=?,model=?,effort=?,context=?,plan_bound=1 WHERE id=?",
-                       (route, model, effort, context, turn_id))
+            db.execute("UPDATE turns SET route=?,model=?,effort=?,context=?,planner_trace=?,plan_bound=1 WHERE id=?",
+                       (route, model, effort, context, trace, turn_id))
             for alias in packet.get("aliases", ()):
                 scope = db.execute("SELECT 1 FROM aliases WHERE alias=? AND project_id=? AND chat_id=? AND destination=?",
                                    (alias, project_id, chat_id, route)).fetchone()
@@ -455,7 +498,7 @@ class Store:
                 if turn_id not in result:
                     turn = {key: row[key] for key in ("id", "question", "route", "mode", "context",
                                                       "answer", "public_answer", "reason", "status", "created_at",
-                                                      "chat_id", "model", "effort")}
+                                                      "chat_id", "model", "effort", "planner_trace")}
                     turn.update(context=json.loads(turn["context"]), memory_ids=[], stale=False)
                     result[turn_id] = turn
                 turn = result[turn_id]

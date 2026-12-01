@@ -70,6 +70,13 @@ _OPT_OUT = re.compile(r"\b(?:do not|don't|never|nao|nunca)\s+(?:\w+\s+){0,2}"
                       r"\b[^.!?\n]{0,48}\b(?:name|nome|isso|isto|this|it)\b")
 
 
+_SKIP_MEMORY = re.compile(
+    r"\b(?:do not|don['’]t|never|nao|nunca)\s+(?:(?:please|ever|por favor)\s+)?"
+    r"(?:remember|memorize|store|save|record|guarde|grave|salve|registre|armazene|memorize)\b"
+    r"(?:\s+(?:any(?:thing)?|this(?: message| turn| in memory)?|it|the following|these details|"
+    r"isso|isto|nada|essa mensagem|esta mensagem|na memoria|em memoria))?\s*(?:[.!?:;,]|$)")
+
+
 def introduction_proposals(message, introduction, proposals, confirmed):
     """Apply the identity decision only to claims derived from this introduction."""
     value = _fold(introduction["value"])
@@ -143,6 +150,8 @@ def apply_proposals(store, project_id, chat_id, turn_id, proposals):
                           (turn_id, project_id, chat_id)).fetchone()
         if not turn or turn["status"] not in ("pending", "completed"):
             raise ValueError("No eligible source turn in this chat.")
+        if _SKIP_MEMORY.search(_fold(turn["question"])):
+            return [{"status": "rejected", "id": None} for _ in proposals]
         return [_apply(store, db, project_id, chat_id, turn_id, turn["question"], proposal)
                 for proposal in proposals]
 

@@ -86,15 +86,9 @@ class HandoffTests(unittest.TestCase):
                 p.run("Assisted", self.a, "{}")
 
 
-    def test_local_ranking_and_same_provider_account_tie(self):
-        pool = [self.a, self.b]
-        chosen = p.prepare("Assisted", "Auto", "Please draft a memo", [], allowed_routes=pool)
-        self.assertEqual(chosen["route"], self.a)
-        chosen = p.prepare("Assisted", "Auto", "Compare the sources", [], allowed_routes=pool)
-        self.assertEqual(chosen["route"], self.b)
-        with patch.dict(os.environ, {"RECALLWEAVE_OPENAI_PROJECT": "proj_demo"}):
-            with self.assertRaisesRegex(ValueError, "abstained"):
-                p.prepare("Assisted", "Auto", "Please draft a memo", [], allowed_routes=p.routes()[2:])
+    def test_multiple_auto_destinations_require_chat_planner(self):
+        with self.assertRaisesRegex(ValueError, "chat planner"):
+            p.prepare("Assisted", "Auto", "Please draft a memo", [], allowed_routes=[self.a, self.b])
 
     def test_optional_model_and_declared_detection_limits(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-from recallweave import model_roles, orchestrator, providers
+from recallweave import accounts, model_roles, orchestrator, planner_policy, providers
 from recallweave.store import Store
 
 
@@ -65,25 +65,42 @@ class ModelRoleTests(unittest.TestCase):
                 self.assertEqual(list(data["routes"]), structured["properties"]["route"]["enum"])
                 self.planner_input = data
                 choice = plan_choice(data["routes"])
-                return json.dumps({"route": choice, "entities": [], "memories": []})
+                self.assertEqual(messages[0]["content"], planner_policy.load()[0])
+                reply = {"route": choice, "entities": [], "memories": []}
+                if choice == "system_one":
+                    reply.update(task_class="draft_memo", capabilities={
+                        "champion_0": "technical_writing", "champion_1": "source_analysis"})
+                return json.dumps(reply)
 
             with patch.object(orchestrator.ollama, "verify_local_model"), patch.object(orchestrator.ollama, "connection"), \
                     patch.object(orchestrator.ollama, "complete", side_effect=plan) as planner, \
                     patch.object(providers, "run", return_value="Done") as responder:
                 self.planner, self.responder = planner, responder
                 orchestrator._run(store, request, Mock())
+                self.trace = store.turns(project, chat)[0]["planner_trace"]
                 return responder.call_args
 
     def test_system_one_uses_allowed_destination_champion(self):
-        with patch.object(providers, "system_one", return_value=self.openai) as system_one:
+        with patch.dict(os.environ, {accounts.SELECTORS["jev"]: accounts.REFERENCES["jev"]}), \
+                patch.object(orchestrator.system_one, "select", return_value="c1") as system_one:
             call = self._run("Draft a memo", plan_choice=lambda choices: "system_one")
         self.assertEqual(call.args[1], self.openai)
         self.assertEqual(call.kwargs["model"], self.old)
-        system_one.assert_called_once_with("Draft a memo", [self.openai, self.vertex])
+        system_one.assert_called_once_with("draft_memo", {"c1": "technical_writing", "c2": "source_analysis"})
+        self.assertIn("System One (Jev)", self.trace)
+        self.assertNotIn(self.trace, call.args[2])
         external = [row for row in self.planner_input["routes"].values() if row["model"] in (self.new, self.old)]
         self.assertEqual([(row["role"], row["model"]) for row in external],
                          [("champion", self.old), ("contender", self.new)])
         self.assertTrue(all(self.old not in row["destination"] for row in external))
+
+    def test_missing_policy_stops_before_model_or_dispatch(self):
+        with tempfile.TemporaryDirectory() as folder:
+            with patch.object(planner_policy, "POLICY_FILE", Path(folder) / "missing"):
+                with self.assertRaisesRegex(ValueError, "installed Gemma policy"):
+                    self._run("Write a plan", plan_choice=lambda choices: "local")
+        self.planner.assert_not_called()
+        self.responder.assert_not_called()
 
     def test_custom_task_preference_reaches_planner_and_can_select_contender(self):
         preference = "Use for explanations of port schedules."
