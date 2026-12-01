@@ -621,7 +621,7 @@ class Desktop(Gtk.Window):
             temp.write_text(json.dumps(selection))
             temp.replace(path)
 
-    def open_chat(self, key):
+    def open_chat(self, key, *, focus_composer=True):
         self.save_draft()
         self.chat_id = key
         (self.folder / f"recent-chat-{self.project_id}").write_text(str(key))
@@ -644,14 +644,47 @@ class Desktop(Gtk.Window):
         self.refresh()
         if self.narrow:
             self.rail.hide()
-        self.composer.grab_focus()
+        if focus_composer or self.narrow:
+            self.composer.grab_focus()
 
     def new_chat(self):
         self.open_chat(self.store.create_chat(self.project_id))
 
     def choose_chat(self, _, selected):
         if selected and not self.rebuilding and selected.chat_id != self.chat_id:
-            self.open_chat(selected.chat_id)
+            self.open_chat(selected.chat_id, focus_composer=False)
+
+    def sync_chat_list(self):
+        # GTK continues using the selected row after row-selected returns.
+        # Keep rows for existing chats alive through selection and reply updates.
+        chats = self.store.chats(self.project_id)
+        current_ids = {chat["id"] for chat in chats}
+        rows = {row.chat_id: row for row in self.chat_list.get_children()}
+        self.rebuilding = True
+        try:
+            for key in rows.keys() - current_ids:
+                self.chat_list.remove(rows[key])
+            for position, chat in enumerate(chats):
+                key, title = chat["id"], chat["title"]
+                item = rows.get(key)
+                if item is None:
+                    item = Gtk.ListBoxRow()
+                    item.chat_id = key
+                    caption = label(title)
+                    caption.set_ellipsize(Pango.EllipsizeMode.END)
+                    caption.set_max_width_chars(21)
+                    item.add(caption)
+                    self.chat_list.insert(item, position)
+                else:
+                    item.get_child().set_text(title)
+                item.set_tooltip_text(title)
+                if key == self.chat_id:
+                    self.chat_title.set_text(title)
+                    if self.chat_list.get_selected_row() != item:
+                        self.chat_list.select_row(item)
+            self.chat_list.show_all()
+        finally:
+            self.rebuilding = False
 
     def refresh(self, note=None):
         items = self.store.memories(self.project_id)
@@ -660,23 +693,7 @@ class Desktop(Gtk.Window):
             self.decisions.append(str(item["id"]), f'{item["subject"]} · #{item["id"]}')
         self.decisions.set_active(0 if items else -1)
         self.correct.set_sensitive(bool(items))
-        self.rebuilding = True
-        for child in self.chat_list.get_children():
-            self.chat_list.remove(child)
-        for chat in self.store.chats(self.project_id):
-            item = Gtk.ListBoxRow()
-            item.chat_id = chat["id"]
-            caption = label(chat["title"])
-            caption.set_ellipsize(Pango.EllipsizeMode.END)
-            caption.set_max_width_chars(21)
-            item.set_tooltip_text(chat["title"])
-            item.add(caption)
-            self.chat_list.add(item)
-            if item.chat_id == self.chat_id:
-                self.chat_title.set_text(chat["title"])
-                self.chat_list.select_row(item)
-        self.chat_list.show_all()
-        self.rebuilding = False
+        self.sync_chat_list()
         self.turns = self.store.turns(self.project_id, self.chat_id)
         self.draw_timeline()
         self.draw_chips()
