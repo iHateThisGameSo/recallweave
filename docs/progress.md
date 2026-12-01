@@ -52,3 +52,7 @@ In an installed 0.2.1 session, an ordinary word in a repeat request was returned
 Settings → Models exposes a champion, eligible contenders and a task preference for each connected destination. Preferences are scoped to a project. The preselected OpenAI champion is GPT-6.2 Sol and the Vertex champion is Gemini 4 Argon. Existing per-project Auto permissions are preserved. The local planner reads model roles and task preferences before selecting a responder. The reply header records its selection.
 
 A second end-to-end GTK check enabled the ChatGPT subscription, the OpenAI API and Vertex together. Gemma selected the Codex subscription with GPT-6.2 Sol and the memo returned through that route. The isolated official client verified the ChatGPT identity. Paid OpenAI routes are excluded from Auto while a subscription destination is authorized.
+
+### Offline name recall (0.2.4)
+
+A self-introduction in a drafting request could leave the general memory list empty. The local planner now considers the literal self-introduction separately. The captured fact retains its source and can be retrieved from a new chat in the same project.

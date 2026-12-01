@@ -10,7 +10,7 @@ from .restrictions import explicitly_private
 
 
 _UNCERTAIN = re.compile(
-    r"\b(?:if|maybe|perhaps|might|could|hypothetical|example|translate|pretend|suppose|imagine|"
+    r"\b(?:if|maybe|perhaps|might|could|hypothetical|(?<![@.])example|translate|pretend|suppose|imagine|"
     r"or|ou|either|not|never|isn't|isnt|isn’t|don't|dont|no longer|unless|se|talvez|poderia|suponha|exemplo|"
     r"hipotese|traduza|finja|nao|nunca|supostamente|ouvi|disseram|heard|rumor|rumour|allegedly)\b")
 _CORRECTION = re.compile(r"\b(?:correct(?:ion|ed)?|change[ds]?|update[d]?|instead|actually|now|"
@@ -21,11 +21,39 @@ _LINK = re.compile(r"(?:(?:is|are|will be|uses?|prefers?|chose|approved|selected
 # These labels also support unambiguous first-person assertions whose natural
 # wording does not contain a noun for the subject.
 _FORMS = (
-    ({"name", "nome", "user name", "nome do usuario"}, r"(?:my name is|meu nome e|me chamo)"),
+    ({"name", "nome", "user name", "nome do usuario"}, r"(?:my (?:full )?name is|meu nome (?:completo )?e|me chamo)"),
     ({"city", "cidade", "residence", "residencia", "cidade de residencia", "home city"},
      r"(?:i live in|moro em|eu moro em|resido em)"),
     ({"employer", "empresa", "workplace"}, r"(?:i work (?:at|for)|trabalho (?:na|no|em))"),
 )
+
+
+# Only offer the local planner literal, sentence-initial self-introductions.
+# Do not use other turns, profile/account labels, or attached documents here.
+_INTRO = re.compile(
+    r"(?:^|(?<=[.!?])\s+)(?P<source>(?P<lead>my (?:full )?name is|meu nome (?:completo )?[ée]|me chamo)"
+    r"[ \t]+(?P<name>[^,;.?!:\n]{1,120}))(?=[,;.!]|$)", re.I)
+_NAME_PART = re.compile(r"[^\W\d_]+(?:[-’'][^\W\d_]+)*")
+_PARTICLES = {"da", "das", "de", "do", "dos", "del", "van", "von", "e"}
+
+
+def self_introduction(message):
+    matches = list(_INTRO.finditer(message))
+    if len(matches) != 1:
+        return None
+    match = matches[0]
+    name = match["name"].strip()
+    parts = name.split()
+    if not 1 <= len(parts) <= 8 or not parts[0][0].isupper() or not parts[-1][0].isupper():
+        return None
+    if not all(_NAME_PART.fullmatch(part) and (part[0].isupper() or part in _PARTICLES) for part in parts):
+        return None
+    subject = "name" if match["lead"].lower().startswith("my ") else "nome"
+    evidence = match["source"].strip()
+    if not _expressly_asserted(message, evidence, subject, name):
+        return None
+    return dict(kind="fact", subject=subject, value=name, evidence=evidence,
+                private=explicitly_private(message))
 
 
 def _fold(text):
