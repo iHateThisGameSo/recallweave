@@ -61,6 +61,26 @@ class DraftHandoffTests(unittest.TestCase):
         new_alias, = db.issued_aliases(p, chat, self.target, current)
         self.assertIn(new_alias, row["answer"])
 
+    def test_acknowledging_a_correction_does_not_forward_the_affected_draft(self):
+        db, p, chat = self.store, self.project, self.chat
+        mid = db.remember(p, "Deadline", "Tuesday", "Meeting", "Deadline: Tuesday")
+        previous = db.begin(p, "Draft a notice.", self.source, "Assisted", "{}", [mid], chat_id=chat)
+        db.finish(previous, "Private working notice", "Private working notice")
+        q = "Correction: Deadline is Friday. Only update the decision. Leave the notice alone."
+        current = db.begin(p, q, "Ollama", "Assisted", "{}", [], chat_id=chat)
+        request = dict(project=p, chat=chat, turn=current, question=q, mode="Assisted", attachments=[],
+                       selected=self.target, model="Auto", effort="Auto", allowed=[], protect_contextual=[])
+        plan = dict(route="manual", entities=[], revision_turn=0, memories=[dict(subject="Deadline", value="Friday",
+                    evidence="Deadline is Friday.", kind="correction", previous=mid)])
+        with patch.object(orchestrator.ollama, "verify_local_model"), patch.object(orchestrator.ollama, "connection"), \
+             patch.object(orchestrator.ollama, "complete", return_value=json.dumps(plan)), \
+             patch.object(providers, "run", return_value="Updated") as dest:
+            orchestrator._run(db, request, Mock())
+        body = json.loads(dest.call_args.args[2])
+        self.assertIn(previous, body["drafts_needing_revision"])
+        self.assertNotIn("Private working notice", str(body))
+        self.assertNotIn("history", body)
+
     def test_unrelated_chat_and_offline_turns_cannot_be_selected(self):
         db, p, chat = self.store, self.project, self.chat
         for c, mode in ((chat, "Offline"), (db.create_chat(p), "Assisted")):

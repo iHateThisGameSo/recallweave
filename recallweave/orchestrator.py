@@ -242,21 +242,12 @@ def _run(store, req, emit):
         if not isinstance(entities, list):
             raise ValueError("Invalid privacy instructions from the local planner.")
         proposals = plan.get("memories", [])
-        changes = []
         if isinstance(proposals,list):
             if introduction:
                 proposals = memory.introduction_proposals(question, introduction, proposals, plan["remember_self_name"])
             changes = memory.apply_proposals(store, project, chat, turn, proposals)
             if not identity_only and any(item["status"] == "saved" for item in changes):
                 turns = [t for t in store.turns(project, chat) if t["id"] < turn]
-        # Updating a sourced decision establishes which earlier artifact is affected,
-        # even if the planner did not name it during the first pass.
-        if external and drafts and not revision_id:
-            affected = {past for change in changes if change["status"] == "saved"
-                        for past in store.stale_turn_ids(project, change["id"])}
-            relevant = [n for n in drafts if n in affected]
-            if len(relevant) == 1:
-                revision_id = relevant[0]
         fresh = store.recall(project, question, public_only=external)
         facts = {m["id"]:m for m in fresh}
         for m in candidates:

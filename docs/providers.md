@@ -35,7 +35,7 @@ References in the desktop profile are selectors. No API key is stored in the pro
 
 ## Revising a draft with another provider
 
-When a revision needs an earlier draft in the same conversation, the local planner can identify its turn. A correction to a sourced decision can also identify a unique affected draft. The runtime sends the complete selected text under the new destination’s privacy rules. Prior aliases are resolved locally and projected again. It leaves other chats, Offline drafts and private memory dependencies outside this path. If the projected briefing is too large, the turn stops before dispatch. The prepared briefing identifies the source turn.
+When a revision needs an earlier draft in the same conversation, the local planner can identify its turn. A correction can mark a draft stale without sending it. The runtime sends the complete selected text under the new destination’s privacy rules. Prior aliases are resolved locally and projected again. It leaves other chats, Offline drafts and private memory dependencies outside this path. If the projected briefing is too large, the turn stops before dispatch. The prepared briefing identifies the source turn.
 
 ## Signed-in Codex subscription
 
