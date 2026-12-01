@@ -6,11 +6,11 @@ import re
 import unicodedata
 
 from .boundary import ensure_persistable
-from .restrictions import explicitly_private
+from .restrictions import explicitly_private, literals
 
 
 _UNCERTAIN = re.compile(
-    r"\b(?:if|maybe|perhaps|might|could|hypothetical|example|translate|pretend|suppose|imagine|"
+    r"\b(?:if|maybe|perhaps|might|could|hypothetical|(?<![@.])example|translate|pretend|suppose|imagine|"
     r"or|ou|either|not|never|isn't|isnt|isn’t|don't|dont|no longer|unless|se|talvez|poderia|suponha|exemplo|"
     r"hipotese|traduza|finja|nao|nunca|supostamente|ouvi|disseram|heard|rumor|rumour|allegedly)\b")
 _CORRECTION = re.compile(r"\b(?:correct(?:ion|ed)?|change[ds]?|update[d]?|instead|actually|now|"
@@ -21,11 +21,86 @@ _LINK = re.compile(r"(?:(?:is|are|will be|uses?|prefers?|chose|approved|selected
 # These labels also support unambiguous first-person assertions whose natural
 # wording does not contain a noun for the subject.
 _FORMS = (
-    ({"name", "nome", "user name", "nome do usuario"}, r"(?:my name is|meu nome e|me chamo)"),
+    ({"name", "nome", "user name", "nome do usuario"}, r"(?:my (?:full )?name is|meu nome (?:completo )?e|me chamo)"),
     ({"city", "cidade", "residence", "residencia", "cidade de residencia", "home city"},
      r"(?:i live in|moro em|eu moro em|resido em)"),
     ({"employer", "empresa", "workplace"}, r"(?:i work (?:at|for)|trabalho (?:na|no|em))"),
 )
+
+
+# Only offer the local planner literal, sentence-initial self-introductions.
+# Do not use other turns, profile/account labels, or attached documents here.
+_INTRO = re.compile(
+    r"(?:^|(?<=[.!?])\s+)(?P<source>(?P<lead>my (?:full )?name is|meu nome (?:completo )?[ée]|me chamo)"
+    r"[ \t]+(?P<name>[^,;.?!:\n]{1,120}))(?=[,;.!]|$)", re.I)
+_NAME_PART = re.compile(r"[^\W\d_]+(?:[-’'][^\W\d_]+)*")
+_PARTICLES = {"da", "das", "de", "do", "dos", "del", "van", "von", "e"}
+
+
+def self_introduction(message):
+    matches = list(_INTRO.finditer(message))
+    if len(matches) != 1:
+        return None
+    match = matches[0]
+    name = match["name"].strip()
+    parts = name.split()
+    if not 1 <= len(parts) <= 8 or not parts[0][0].isupper() or not parts[-1][0].isupper():
+        return None
+    if not all(_NAME_PART.fullmatch(part) and (part[0].isupper() or part in _PARTICLES) for part in parts):
+        return None
+    subject = "name" if match["lead"].lower().startswith("my ") else "nome"
+    evidence = match["source"].strip()
+    private = False
+    if explicitly_private(message):
+        try:
+            private = any(_contains_words(_fold(name), _fold(word)) for word in literals(message))
+        except ValueError:
+            private = True
+    return dict(kind="fact", subject=subject, value=name, evidence=evidence, private=private)
+
+
+def _contains_words(text, words):
+    return bool(words) and re.search(r"(?<!\w)" + re.escape(words) + r"(?!\w)", text) is not None
+
+
+_NAME_LABEL = re.compile(r"\b(?:names?|nome|nomes|prenome|sobrenome|surname|firstname|lastname|"
+                         r"identidade|identity|self[- ]introduction|autobiografia)\b")
+_OPT_OUT = re.compile(r"\b(?:do not|don't|never|nao|nunca)\s+(?:\w+\s+){0,2}"
+                      r"(?:remember|memorize|store|save|record|guarde|salve|registre|armazene|memorize)"
+                      r"\b[^.!?\n]{0,48}\b(?:name|nome|isso|isto|this|it)\b")
+
+
+def introduction_proposals(message, introduction, proposals, confirmed):
+    """Apply the identity decision only to claims derived from this introduction."""
+    value = _fold(introduction["value"])
+    source = _fold(introduction["evidence"])
+    keep = []
+    corrections = []
+    private = introduction["private"]
+    for proposal in proposals:
+        if not isinstance(proposal, dict):
+            keep.append(proposal)
+            continue
+        subject, part, evidence = (proposal.get(k) for k in ("subject", "value", "evidence"))
+        if not all(isinstance(s, str) for s in (subject, part, evidence)):
+            keep.append(proposal)
+            continue
+        part, evidence = _fold(part.strip()), _fold(evidence.strip())
+        outside = evidence.replace(source, " ")
+        from_clause = (evidence in source or source in evidence and not _contains_words(outside, part))
+        if _contains_words(value, part) and (from_clause or _NAME_LABEL.search(_fold(subject))):
+            private |= proposal.get("private") is True
+            if proposal.get("kind") == "correction" and part == value:
+                corrections.append(proposal)
+        else:
+            keep.append(proposal)
+    if (confirmed and not _OPT_OUT.search(_fold(message))
+            and _expressly_asserted(message, introduction["evidence"], introduction["subject"], introduction["value"])):
+        # Keep the full evidence and predecessor so _apply can validate a real
+        # correction before the ordinary fact is considered.
+        return [*(dict(p, private=private) for p in corrections),
+                dict(introduction, private=private), *keep][:16]
+    return keep
 
 
 def _fold(text):

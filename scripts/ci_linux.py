@@ -102,6 +102,8 @@ REQUIRED_TESTS = frozenset((
     "test_store.StoreTest.test_private_history_and_transitive_draft_links",
     "test_store.StoreTest.test_project_scope_homonyms_and_historical_source",
     "test_store.StoreTest.test_repeat_and_conflicting_corrections",
+    "test_self_introduction.SelfIntroductionTests.test_compound_request_survives_restart_without_history",
+    "test_self_introduction.SelfIntroductionTests.test_literal_candidate_uses_only_unambiguous_first_person_words",
     "test_store.StoreTest.test_search_noise_and_result_limit",
     "test_store.StoreTest.test_stale_turns_follow_selected_dependencies",
     "test_store.StoreTest.test_turn_retry_and_terminal_transitions",

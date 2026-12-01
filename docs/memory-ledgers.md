@@ -25,3 +25,7 @@ The SQLite file and its derivatives are plaintext under the user's private Linux
 3. Reopen the app and choose another destination. Ask “What is the current Harbor launch deadline? Cite its source and identify which draft needs revision.” Look for 28 August, the correction source and the first draft flagged as out of date.
 4. In Assisted mode ask the provider to repeat a fictional email address. Compare the rendered answer with the packet under the reply's information button. The original address belongs in the rendered answer and an alias belongs in the outbound packet. Try the question in a new project to check the boundary.
 5. For each surprising result, record the question, responder, source cited and expected fact using fictional data. Quality on real sessions and recall rates over time remain to be measured.
+
+### Self-introductions in drafting requests
+
+For a sentence that directly introduces its author in English or Portuguese, the local planner separately confirms whether the name belongs to the author. It considers the current user message, including the surrounding request, in the same planning pass. A confirmed literal clause can enter project memory even when the model returns an empty general memory list. The memory records the source turn. In a new chat within the project the local responder can retrieve that fact with an empty history. Earlier turns are not re-indexed by this change.
