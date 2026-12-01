@@ -6,7 +6,7 @@ import re
 import unicodedata
 
 from .boundary import ensure_persistable
-from .restrictions import explicitly_private
+from .restrictions import explicitly_private, literals
 
 
 _UNCERTAIN = re.compile(
@@ -50,10 +50,51 @@ def self_introduction(message):
         return None
     subject = "name" if match["lead"].lower().startswith("my ") else "nome"
     evidence = match["source"].strip()
-    if not _expressly_asserted(message, evidence, subject, name):
-        return None
-    return dict(kind="fact", subject=subject, value=name, evidence=evidence,
-                private=explicitly_private(message))
+    private = False
+    if explicitly_private(message):
+        try:
+            private = any(_contains_words(_fold(name), _fold(word)) for word in literals(message))
+        except ValueError:
+            private = True
+    return dict(kind="fact", subject=subject, value=name, evidence=evidence, private=private)
+
+
+def _contains_words(text, words):
+    return bool(words) and re.search(r"(?<!\w)" + re.escape(words) + r"(?!\w)", text) is not None
+
+
+_NAME_LABEL = re.compile(r"\b(?:names?|nome|nomes|prenome|sobrenome|surname|firstname|lastname|"
+                         r"identidade|identity|self[- ]introduction|autobiografia)\b")
+_OPT_OUT = re.compile(r"\b(?:do not|don't|never|nao|nunca)\s+(?:\w+\s+){0,2}"
+                      r"(?:remember|memorize|store|save|record|guarde|salve|registre|armazene|memorize)"
+                      r"\b[^.!?\n]{0,48}\b(?:name|nome|isso|isto|this|it)\b")
+
+
+def introduction_proposals(message, introduction, proposals, confirmed):
+    """Apply the identity decision only to claims derived from this introduction."""
+    value = _fold(introduction["value"])
+    source = _fold(introduction["evidence"])
+    keep = []
+    private = introduction["private"]
+    for proposal in proposals:
+        if not isinstance(proposal, dict):
+            keep.append(proposal)
+            continue
+        subject, part, evidence = (proposal.get(k) for k in ("subject", "value", "evidence"))
+        if not all(isinstance(s, str) for s in (subject, part, evidence)):
+            keep.append(proposal)
+            continue
+        part, evidence = _fold(part.strip()), _fold(evidence.strip())
+        outside = evidence.replace(source, " ")
+        from_clause = (evidence in source or source in evidence and not _contains_words(outside, part))
+        if _contains_words(value, part) and (from_clause or _NAME_LABEL.search(_fold(subject))):
+            private |= proposal.get("private") is True
+        else:
+            keep.append(proposal)
+    if (confirmed and not _OPT_OUT.search(_fold(message))
+            and _expressly_asserted(message, introduction["evidence"], introduction["subject"], introduction["value"])):
+        return [dict(introduction, private=private), *keep][:16]
+    return keep
 
 
 def _fold(text):

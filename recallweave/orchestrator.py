@@ -216,15 +216,7 @@ def _run(store, req, emit):
         proposals = plan.get("memories", [])
         if isinstance(proposals,list):
             if introduction:
-                # Model-generated subjects may be translated or too vague to ground. Use
-                # the literal clause for the confirmed fact while retaining stricter privacy.
-                names = [p for p in proposals if isinstance(p, dict) and p.get("value") == introduction["value"]
-                         and p.get("kind") == "fact"]
-                if plan.get("remember_self_name") is True:
-                    introduction["private"] |= any(p.get("private") is True for p in names)
-                    proposals = [introduction, *(p for p in proposals if p not in names)][:16]
-                elif plan.get("remember_self_name") is False:
-                    proposals = [p for p in proposals if p not in names]
+                proposals = memory.introduction_proposals(question, introduction, proposals, plan["remember_self_name"])
             changes = memory.apply_proposals(store, project, chat, turn, proposals)
             if any(item["status"] == "saved" for item in changes):
                 turns = [t for t in store.turns(project, chat) if t["id"] < turn]

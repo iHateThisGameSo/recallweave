@@ -49,3 +49,17 @@ class SelfIntroductionTests(unittest.TestCase):
         self.assertEqual((item["subject"], item["value"]), ("nome", "Ana de Sá"))
         self.assertNotIn("@", item["evidence"])
         self.assertTrue(memory.self_introduction("My name is Mara Vale. Keep this private: Mara.")["private"])
+
+    def test_veto_covers_partial_name_and_retains_independent_fact(self):
+        message = "My name is Harbor. My employer is Harbor."
+        intro = memory.self_introduction(message)
+        employer = dict(kind="fact", subject="employer", value="Harbor", evidence="My employer is Harbor.")
+        self.assertEqual(memory.introduction_proposals(message, intro, [employer], True), [intro, employer])
+        for msg, confirmed in (("Meu nome é Cora Vale. Escreva sobre a personagem.", False),
+                               ("Meu nome é Cora Vale. Não memorize meu nome.", True)):
+            intro = memory.self_introduction(msg)
+            for part in ("Cora", "cora vale", "Vale"):
+                for kind in ("fact", "correction", "suggestion"):
+                    prop = dict(kind=kind, subject="nome", value=part, evidence="Meu nome é Cora Vale")
+                    self.assertEqual(memory.introduction_proposals(msg, intro, [prop], confirmed), [])
+        self.assertFalse(memory.self_introduction("Meu nome é Mara Vale. Nunca compartilhe MARINA.")["private"])
