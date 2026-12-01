@@ -1,5 +1,4 @@
 """Prepare a reviewable project briefing and run a single text-only turn."""
-from collections import Counter
 import json
 import math
 import os
@@ -113,36 +112,6 @@ def apply_model(packet, model="Auto", effort="Auto"):
                 effective_effort=wire_effort)
 
 
-# Synthetic preference examples, not a quality ranking of the remote models.
-ROUTING_EXAMPLES = {
-    "openai": ("draft a memo", "compose a letter", "write an email", "draft a letter",
-               "compose an email", "write a memo"),
-    "vertex": ("compare sources", "audit evidence", "verify facts", "check sources",
-               "compare evidence", "verify the correction"),
-}
-TOKEN = re.compile(r"[a-z]{3,}")
-ROUTING_COUNTS = {
-    kind: Counter(TOKEN.findall(" ".join(examples))) for kind, examples in ROUTING_EXAMPLES.items()
-}
-VOCABULARY = set().union(*ROUTING_COUNTS.values()) - {"the"}
-
-
-def system_one(question, eligible):
-    """A local multinomial naive Bayes preference model with an abstention gate."""
-    configured = _configured()
-    words = set(TOKEN.findall(question[:2000].lower())) & VOCABULARY
-    scores = {}
-    for route in eligible:
-        kind = configured[route][0]
-        counts = ROUTING_COUNTS[{"gemini": "vertex", "codex": "openai"}.get(kind, kind)]
-        denominator = sum(counts.values()) + len(VOCABULARY)
-        scores[route] = sum(math.log((1 + counts[w]) / denominator) for w in words)
-    ordered = sorted(scores, key=scores.get, reverse=True)
-    if len(words) >= 2 and scores[ordered[0]] - scores[ordered[1]] >= math.log(4):
-        return ordered[0]
-    raise ValueError("Automatic selection abstained. Select a destination for this turn.")
-
-
 def resolve_route(mode, route, question, allowed=()):
     if mode not in MODES or route not in routes():
         raise ValueError("Unknown sharing mode or destination.")
@@ -155,7 +124,7 @@ def resolve_route(mode, route, question, allowed=()):
         return LOCAL
     if len(eligible) == 1:
         return eligible[0]
-    return system_one(question, eligible)
+    raise ValueError("Use the chat planner to arbitrate multiple Auto destinations.")
 
 
 def _name_model():

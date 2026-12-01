@@ -10,8 +10,9 @@ gi.require_version("Pango", "1.0")
 from gi.repository import Gdk, Gio, GLib, Pango
 from .chat_widgets import action, mark, reading_label, style
 from .attachments import read_attachment, TEXT_LIMIT
+from .audio import FORMATS as AUDIO_FORMATS, TRANSCRIPT_TASK, is_audio
 from .widgets import Gtk, button, column, content, dialog, field, import_source, label, row, scroll, show_text, textview
-from . import accounts, codex_session, connections, model_roles, model_settings, ollama, providers
+from . import accounts, codex_session, connections, model_roles, model_settings, ollama, planner_policy, providers
 from .runtime import Dispatcher, open_profile
 from .store import Store
 
@@ -29,6 +30,7 @@ class Desktop(Gtk.Window):
         self.project_id = self.chat_id = None
         self.attachments = []
         self.loading_chat = None
+        self.loading_status = ""
         self.attachment_errors = {}
         self.drafts = {}
         self.narrow = False
@@ -297,10 +299,20 @@ class Desktop(Gtk.Window):
         return False
 
     def attach_files(self):
-        chooser = Gtk.FileChooserDialog(title="Attach documents", transient_for=self,
+        chooser = Gtk.FileChooserDialog(title="Attach documents or audio", transient_for=self,
                                         action=Gtk.FileChooserAction.OPEN)
         chooser.add_buttons("_Cancel", Gtk.ResponseType.CANCEL, "_Attach", Gtk.ResponseType.OK)
         chooser.set_select_multiple(True)
+        audio_filter = Gtk.FileFilter()
+        audio_filter.set_name("Audio for local transcription")
+        for ext in AUDIO_FORMATS:
+            audio_filter.add_pattern("*" + ext)
+            audio_filter.add_pattern("*" + ext.upper())
+        all_files = Gtk.FileFilter()
+        all_files.set_name("All files")
+        all_files.add_pattern("*")
+        chooser.add_filter(all_files)
+        chooser.add_filter(audio_filter)
         if chooser.run() == Gtk.ResponseType.OK:
             self.add_files(chooser.get_filenames())
         chooser.destroy()
@@ -315,10 +327,12 @@ class Desktop(Gtk.Window):
             self.notice("Another attachment is being read.")
             return False
         if not paths or len(paths) + len(self.attachments) > 8:
-            self.notice("Choose up to eight documents per message.")
+            self.notice("Choose up to eight attachments per message.")
             return False
         self.loading_chat = chat = self.chat_id
-        self.refresh("Reading attachments…")
+        self.loading_status = ("Transcribing audio locally…" if any(is_audio(str(p)) for p in paths)
+                               else "Reading attachments…")
+        self.refresh(self.loading_status)
 
         def read():
             try:
@@ -351,7 +365,14 @@ class Desktop(Gtk.Window):
             def remove(attachment=item):
                 self.attachments.remove(attachment)
                 self.draw_chips()
-            chip = action("window-close-symbolic", "Remove " + name, remove, name[:26])
+            if is_audio(name):
+                preview = action("audio-x-generic-symbolic", "Read local transcript of " + name,
+                                 lambda a=item: show_text(self, "Local transcript · " + a["name"], a["text"]), name[:26])
+                preview.set_name("chip")
+                self.chips.add(preview)
+                chip = action("window-close-symbolic", "Remove " + name, remove)
+            else:
+                chip = action("window-close-symbolic", "Remove " + name, remove, name[:26])
             chip.set_name("chip")
             self.chips.add(chip)
         self.chips.set_no_show_all(not self.attachments)
@@ -448,6 +469,13 @@ class Desktop(Gtk.Window):
         container.pack_start(warning, False, False, 0)
         routing = tab("Routing")
         routing.add(button("_Allowed destinations for Auto…", self.configure_routes))
+        def show_rules():
+            try:
+                rules, _ = planner_policy.load()
+            except ValueError as exc:
+                rules = str(exc)
+            show_text(popup, "Gemma rules", rules)
+        routing.add(button("Gemma _rules", show_rules))
         models = model_settings.ModelSettings(tab("Models"), self.folder, self.project_id)
         privacy = tab("Privacy")
         protected = self.privacy_settings()
@@ -664,7 +692,7 @@ class Desktop(Gtk.Window):
         else:
             self.spinner.stop()
         if self.loading_chat == self.chat_id:
-            note = "Reading attachments…"
+            note = self.loading_status
         if not note and running:
             note = "Preparing reply…" if running_here else "A reply is running in another chat."
         self.notice(note or self.attachment_errors.pop(self.chat_id, ""))
@@ -731,6 +759,8 @@ class Desktop(Gtk.Window):
         if turn.get("effort") and turn["effort"] != "Auto":
             destination += " · " + turn["effort"]
         body.pack_start(reading_label(destination, "speaker"), False, False, 0)
+        if turn.get("planner_trace"):
+            body.pack_start(label(turn["planner_trace"]), False, False, 0)
         view = textview("Prepared context")
         view.get_buffer().set_text(turn["context"])
         body.pack_start(scroll(view, 185), True, True, 0)
@@ -819,7 +849,8 @@ class Desktop(Gtk.Window):
         if not question.strip():
             if not self.attachments:
                 return
-            question = "Read the attached documents."
+            audio_only = all(is_audio(a["name"]) for a in self.attachments)
+            question = TRANSCRIPT_TASK if audio_only else "Read the attached documents."
         try:
             request = dict(project=self.project_id, chat=self.chat_id, database=str(self.folder / "projects.sqlite3"),
                            question=question, attachments=self.attachments.copy(), mode=self.mode.get_active_id(),

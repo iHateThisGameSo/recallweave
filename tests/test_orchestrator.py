@@ -47,6 +47,45 @@ class OrchestrationTests(unittest.TestCase):
         self.assertIn((self.route,"gpt-6.2-sol"),candidates.values())
         self.assertNotIn(("System One","Auto"),candidates.values())
 
+    def test_audio_only_auto_returns_exact_local_transcript_without_external_dispatch(self):
+        from recallweave import audio
+        question = audio.TRANSCRIPT_TASK
+        text = "My name is Riley. " + "Complete transcript. " * 230
+        turn = self.store.begin(self.project, question, "Auto", "Assisted", "{}", [], chat_id=self.chat)
+        request = dict(project=self.project, chat=self.chat, turn=turn, question=question,
+                       attachments=[{"name": "meeting.wav", "text": text}],
+                       mode="Assisted", selected="Auto", model="Auto", allowed=[self.route],
+                       effort="Auto", protect_contextual=[])
+        plan = json.dumps(dict(route="transcript", entities=[], memories=[]))
+        with patch.object(orchestrator.ollama, "verify_local_model"), patch.object(orchestrator.ollama, "connection"), \
+                patch.object(orchestrator.ollama, "complete", return_value=plan) as planner, \
+                patch.object(providers, "run") as remote:
+            answer = orchestrator._run(self.store, request, Mock())
+        planner.assert_called_once()
+        self.assertEqual(planner.call_args.kwargs["structured"]["properties"]["route"]["enum"], ["transcript"])
+        remote.assert_not_called()
+        self.assertEqual(answer, {"answer": text, "public_answer": None})
+        self.assertEqual(self.store.turns(self.project, self.chat)[0]["model"], "Whisper (local)")
+        self.assertFalse(self.store.memories(self.project))
+
+    def test_identity_question_does_not_inherit_guest_citation_or_chat_history(self):
+        guest = self.store.remember(self.project, "name", "Nora Vale", "Guest letter", "My name is Nora Vale.")
+        prior = self.store.begin(self.project, "Who is the guest?", self.route, "Assisted",
+                                 '{"task":"Who is the guest?"}', [guest], chat_id=self.chat)
+        self.store.finish(prior, "Nora Vale", "Nora Vale")
+        question = "What is my name?"
+        turn = self.store.begin(self.project, question, self.route, "Assisted", "{}", [], chat_id=self.chat)
+        req = dict(project=self.project, chat=self.chat, turn=turn, question=question, attachments=[],
+                   mode="Assisted", selected=self.route, model="Auto", allowed=[], effort="Auto", protect_contextual=[])
+        with patch.object(orchestrator.ollama, "verify_local_model"), patch.object(orchestrator.ollama, "connection"), \
+                patch.object(orchestrator.ollama, "complete", return_value='{"route":"manual","entities":[],"memories":[]}') as planner, \
+                patch.object(providers, "run", return_value="Unknown") as remote:
+            orchestrator._run(self.store, req, Mock())
+        self.assertNotIn("Nora Vale", planner.call_args.args[1][-1]["content"])
+        context = json.loads(remote.call_args.args[2])
+        self.assertFalse(context["current_facts"])
+        self.assertFalse(context.get("history"))
+
     def test_external_history_uses_only_previously_dispatched_views(self):
         question = "First: CONFIDENTIAL"
         tid = self.store.begin(self.project, question, self.route, "Assisted", '{"task":"First: [private]"}', [], chat_id=self.chat)

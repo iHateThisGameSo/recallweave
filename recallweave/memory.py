@@ -65,9 +65,11 @@ def _contains_words(text, words):
 
 _NAME_LABEL = re.compile(r"\b(?:names?|nome|nomes|prenome|sobrenome|surname|firstname|lastname|"
                          r"identidade|identity|self[- ]introduction|autobiografia)\b")
-_OPT_OUT = re.compile(r"\b(?:do not|don't|never|nao|nunca)\s+(?:\w+\s+){0,2}"
-                      r"(?:remember|memorize|store|save|record|guarde|salve|registre|armazene|memorize)"
-                      r"\b[^.!?\n]{0,48}\b(?:name|nome|isso|isto|this|it)\b")
+# A direct instruction against retention applies before indexing any proposal
+# from that turn, even if the planner quoted only its next sentence.
+_SKIP_MEMORY = re.compile(
+    r"\b(?:do not|don['’]t|never|nao|nunca)\s+(?:(?:please|ever|por favor)\s+)?"
+    r"(?:remember|memorize|store|save|record|retain|guarde|grave|salve|registre|armazene|memorize)\b")
 
 
 def introduction_proposals(message, introduction, proposals, confirmed):
@@ -94,7 +96,7 @@ def introduction_proposals(message, introduction, proposals, confirmed):
                 corrections.append(proposal)
         else:
             keep.append(proposal)
-    if (confirmed and not _OPT_OUT.search(_fold(message))
+    if (confirmed and not _SKIP_MEMORY.search(_fold(message))
             and _expressly_asserted(message, introduction["evidence"], introduction["subject"], introduction["value"])):
         # Keep the full evidence and predecessor so _apply can validate a real
         # correction before the ordinary fact is considered.
@@ -143,6 +145,8 @@ def apply_proposals(store, project_id, chat_id, turn_id, proposals):
                           (turn_id, project_id, chat_id)).fetchone()
         if not turn or turn["status"] not in ("pending", "completed"):
             raise ValueError("No eligible source turn in this chat.")
+        if _SKIP_MEMORY.search(_fold(turn["question"])):
+            return [{"status": "rejected", "id": None} for _ in proposals]
         return [_apply(store, db, project_id, chat_id, turn_id, turn["question"], proposal)
                 for proposal in proposals]
 

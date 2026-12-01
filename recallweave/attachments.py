@@ -134,17 +134,48 @@ def _pdf(data):
     return text
 
 
+def _check_recording_archive(fd, info):
+    archive = (Path.home() / "docs/gravacoes").resolve()
+    opened = Path(os.readlink(f"/proc/self/fd/{fd}"))
+    forbidden = "Files from the private recordings archive must stay in that archive."
+    if opened.is_relative_to(archive):
+        raise ValueError(forbidden)
+    if info.st_nlink <= 1 or not archive.is_dir():
+        return
+
+    # An external hard link resolves to its own name. Match inode and device
+    # against archive entries without opening or reading any archived document.
+    def on_error(error):
+        raise error
+    try:
+        for parent, _, names in os.walk(archive, onerror=on_error):
+            for name in names:
+                try:
+                    entry = os.stat(os.path.join(parent, name), follow_symlinks=False)
+                except FileNotFoundError:
+                    continue
+                if os.path.samestat(info, entry):
+                    raise ValueError(forbidden)
+    except OSError as exc:
+        raise ValueError("Could not verify the origin of this linked attachment.") from exc
+
+
 def read_attachment(path):
     """Return a basename and bounded UTF-8 text for a regular local file."""
     path = Path(path)
     suffix = path.suffix.lower()
-    limit = DOCUMENT_LIMIT if suffix in (".pdf", ".docx") else TEXT_LIMIT
+    from . import audio
+    is_audio = suffix in audio.FORMATS
+    limit = audio.BYTE_LIMIT if is_audio else DOCUMENT_LIMIT if suffix in (".pdf", ".docx") else TEXT_LIMIT
     fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOCTTY)
     try:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode):
             raise ValueError("Choose a regular local document.")
+        _check_recording_archive(fd, info)
         if info.st_size > limit:
+            if is_audio:
+                raise ValueError("Audio files must be at most 24 MiB.")
             raise ValueError("PDF and DOCX input must be at most 8 MiB." if limit == DOCUMENT_LIMIT
                              else TEXT_SIZE_ERROR)
         with os.fdopen(fd, "rb", closefd=False) as source:
@@ -153,7 +184,9 @@ def read_attachment(path):
         os.close(fd)
     if len(data) > limit:
         raise ValueError("Attachment grew beyond the input size limit.")
-    if suffix == ".docx":
+    if is_audio:
+        text = audio.transcribe(data, suffix, TEXT_LIMIT)
+    elif suffix == ".docx":
         text = _docx(data)
     elif suffix == ".pdf":
         text = _pdf(data)
@@ -161,7 +194,7 @@ def read_attachment(path):
         try:
             text = data.decode("utf-8-sig")
         except UnicodeError:
-            raise ValueError("Choose a UTF-8 text document, PDF or DOCX.") from None
+            raise ValueError("Choose a UTF-8 document, PDF, DOCX or supported audio clip.") from None
     if not text.strip() or "\0" in text:
         raise ValueError("Choose a nonempty document with readable text.")
     return {"name": path.name, "text": text}
