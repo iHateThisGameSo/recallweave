@@ -9,7 +9,6 @@ from . import accounts, ollama, providers
 
 SERVICES = {
     "openai": ("OpenAI", "broker", "cofre-llm", "Text replies through OpenAI Responses."),
-    "gemini": ("Gemini API", "gemini", "cofre", "Text replies from the Gemini Developer API through the vault-key profile."),
     "jev": ("Jev", "jev", "cofre-llm", "Arbitrates between eligible Auto destinations using anonymous task and capability classes."),
     "ollama": ("Ollama", "ollama", "llm-local", "Discover installed Gemma models on this computer."),
 }
@@ -19,6 +18,7 @@ def configure_existing_profile(folder):
     """Explicit one-profile setup while the caller owns the desktop profile lock."""
     path = folder / "accounts.json"
     saved = json.loads(path.read_text(encoding="utf-8"))
+    saved = {key: value for key, value in saved.items() if key not in ("google_account", "google_project", "gemini")}
     accounts.validate(saved)
     accounts.save(folder, {**{k: "" for k in accounts.SELECTORS}, **accounts.REFERENCES, **saved})
 
@@ -35,8 +35,6 @@ def status():
         elif configured:
             if not os.access(Path.home() / "bin" / helper, os.X_OK):
                 state = "Missing local helper"
-            elif identity == "gemini" and not os.access(providers.GEMINI_HELPER, os.X_OK):
-                state = "Reference only"
             else:
                 state = "Ready to test"
         rows.append(dict(id=identity, name=name, reference=reference, state=state, detail=detail))
@@ -44,15 +42,10 @@ def status():
     if codex:
         rows.append(dict(id="codex", name="Codex · ChatGPT", reference=codex, state="Signed in",
                          detail="Uses the local Codex login and the account’s ChatGPT usage limits."))
-    vertex = _vertex_route()
-    if vertex:
-        rows.append(dict(id="vertex", name="Google Vertex", reference=vertex, state="Ready to test",
-                         detail="Separate Google Cloud account and billing project; uses OAuth."))
+    agy = next((r for r in providers.routes() if r.startswith(providers.AGY_PREFIX)), None)
+    rows.append(dict(id="agy", name="Gemini · AGY OAuth", reference=agy or "", state="Login detected" if agy else "Unavailable",
+                     detail="Uses the personal Antigravity login with Gemini Hydrogen at low effort."))
     return rows
-
-
-def _vertex_route():
-    return next((route for route, identity in providers._configured().items() if identity[0] == "vertex"), None)
 
 
 def _command(argv, body="", *, timeout=8):
@@ -98,33 +91,18 @@ def probe(identity):
         if not account or account != os.getenv(providers.CODEX_ACCOUNT):
             raise ValueError("The Codex login changed. Reopen RecallWeave to select the current account.")
         return "ChatGPT login verified."
-    if identity == "vertex":
-        route = _vertex_route()
-        if not route:
-            raise ValueError("Configure the Vertex account and project before testing.")
-        packet = providers.prepare("Assisted", route, "Reply with only the word HARBOR.", [])
-        reply = providers.run("Assisted", route, packet["context"], model=providers.VERTEX_MODEL)
-        if reply.strip().strip(".").upper() != "HARBOR":
-            raise ValueError("Vertex did not confirm the synthetic text check.")
-        return "OAuth text check passed with " + providers.VERTEX_MODEL + "."
+    if identity == "agy":
+        from . import agy_session
+        account = agy_session.identity()
+        if not account or account != os.getenv(providers.AGY_ACCOUNT):
+            raise ValueError("No verified AGY personal OAuth connection. Check the native Antigravity login.")
+        return "AGY personal OAuth session verified for " + providers.AGY_MODEL + "."
     if identity not in SERVICES:
         raise ValueError("Unknown connection.")
     _, key, _, _ = SERVICES[identity]
     reference = accounts.REFERENCES[key]
     if os.getenv(accounts.SELECTORS[key]) != reference:
         raise ValueError("Configure this reference before testing the connection.")
-    if identity == "gemini":
-        names = _command([str(Path.home() / "bin" / "cofre"), "ls"]).splitlines()
-        if reference not in names:
-            raise ValueError("The Gemini Express API-key reference was not found in the local vault.")
-        route = next((r for r, item in providers._configured().items() if item[0] == "gemini"), None)
-        if not route:
-            raise ValueError("Gemini key reference found; no authorized text helper is installed.")
-        packet = providers.prepare("Assisted", route, "Reply with only the word HARBOR.", [])
-        reply = providers.run("Assisted", route, packet["context"], model=providers.GEMINI_MODEL)
-        if reply.strip().strip(".").upper() != "HARBOR":
-            raise ValueError("Gemini did not confirm the synthetic text check.")
-        return "Vault API-key text check passed with " + providers.GEMINI_MODEL + "."
     try:
         if identity == "openai":
             result = _check_broker("responses", dict(model=providers.OPENAI_MODEL, store=False, stream=False,

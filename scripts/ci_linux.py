@@ -39,15 +39,30 @@ REQUIRED_TESTS = frozenset((
     "test_chats.ChatTests.test_migration_preserves_turns_sources_order_status_and_project_scope",
     "test_chats.ChatTests.test_retry_binds_the_chat_model_and_effort",
     "test_chats.ChatTests.test_separate_chats_share_project_evidence_but_never_other_project_turns",
-    "test_connections.ConnectionTests.test_gemini_executable_builds_a_fixed_request_and_rejects_redirects",
-    "test_connections.ConnectionTests.test_gemini_key_route_uses_only_the_registered_executable",
-    "test_connections.ConnectionTests.test_gemini_reference_without_a_consumer_is_not_a_chat_route",
+    "test_google_policy.GooglePolicyTests.test_upgraded_profile_preserves_other_services_and_ignores_old_selectors",
+    "test_google_policy.GooglePolicyTests.test_stale_manual_routes_are_rejected_before_any_dispatch",
+    "test_google_policy.GooglePolicyTests.test_saved_auto_champions_and_contenders_cannot_reactivate_disabled_routes",
+    "test_google_policy.GooglePolicyTests.test_stale_draft_excerpts_stay_on_device",
+    "test_agy_session.AntigravityTests.test_discovery_accepts_only_one_item_from_native_denied_reads",
+    "test_agy_session.AntigravityTests.test_proxy_never_grants_bulk_or_other_item_secrets",
+    "test_agy_session.AntigravityTests.test_desktop_discovery_only_checks_local_metadata",
+    "test_agy_session.AntigravityTests.test_account_selector_tracks_single_credential_generation",
+    "test_agy_session.AntigravityTests.test_exact_model_and_effort_required_before_briefing",
+    "test_agy_session.AntigravityTests.test_worker_rejects_tool_events_and_rerouted_models",
+    "test_agy_session.AntigravityTests.test_changed_account_blocks_before_authenticated_client_or_prompt",
+    "test_explicit_preferences.PreferenceTests.test_grounded_incidental_preference_in_either_language",
+    "test_explicit_preferences.PreferenceTests.test_scope_exact_value_uncertainty_and_authorship",
+    "test_draft_handoff.DraftHandoffTests.test_full_text_is_reprojected_with_fresh_alias_and_source_restriction",
+    "test_draft_handoff.DraftHandoffTests.test_unrelated_chat_and_offline_turns_cannot_be_selected",
+    "test_draft_handoff.DraftHandoffTests.test_oversize_handoff_does_not_send_a_fragment",
+    "test_agy_session.AntigravityTests.test_application_search_must_match_only_the_native_candidate",
+    "test_agy_session.AntigravityTests.test_verified_executable_is_immutable_across_replacement_and_in_place_updates",
+    "test_connections.ConnectionTests.test_legacy_google_probes_cannot_dispatch",
     "test_connections.ConnectionTests.test_jev_answer_must_be_typed_and_match_the_fictional_case",
     "test_connections.ConnectionTests.test_ollama_discovery_uses_only_the_installed_allowlisted_models",
     "test_connections.ConnectionTests.test_profile_upgrade_retains_an_explicit_opt_out",
     "test_connections.ConnectionTests.test_status_does_not_call_a_service",
     "test_connections.ConnectionTests.test_unconfigured_probe_makes_no_external_call",
-    "test_connections.ConnectionTests.test_vertex_oauth_status_and_probe_are_distinct_from_the_express_key",
     "test_handoff.HandoffTests.test_resolve_saved_citation_after_two_corrections",
     "test_handoff.HandoffTests.test_visibility_applied_before_recall_limit_and_unfinished_drafts_omitted",
     "test_model_options.ModelOptionsTests.test_history_and_attachment_privacy_survives_serialization",
@@ -57,7 +72,6 @@ REQUIRED_TESTS = frozenset((
     "test_model_options.ModelOptionsTests.test_manual_request_rejects_an_unconfirmed_account_result_without_retry",
     "test_model_options.ModelOptionsTests.test_openai_project_and_broker_send_provider_fields",
     "test_model_options.ModelOptionsTests.test_packet_preserves_reviewed_text_and_records_selection",
-    "test_model_options.ModelOptionsTests.test_vertex_override_and_default_have_distinct_wire_representation",
     "test_model_roles.ModelRoleTests.test_custom_task_preference_reaches_planner_and_can_select_contender",
     "test_model_roles.ModelRoleTests.test_defaults_match_catalog_and_route_remains_stable_after_override",
     "test_model_roles.ModelRoleTests.test_disabled_models_and_destinations_omitted_from_planner",
@@ -117,9 +131,6 @@ REQUIRED_TESTS = frozenset((
     "test_store.StoreTest.test_search_noise_and_result_limit",
     "test_store.StoreTest.test_stale_turns_follow_selected_dependencies",
     "test_store.StoreTest.test_turn_retry_and_terminal_transitions",
-    "test_vertex_stream.VertexStreamingTests.test_redirect_wrong_model_and_non_sse_are_rejected_before_first_delta",
-    "test_vertex_stream.VertexStreamingTests.test_text_deltas_preserve_boundaries_and_omit_thoughts",
-    "test_vertex_stream.VertexStreamingTests.test_truncation_after_first_delta_and_blocked_finish_are_not_success",
 ))
 
 
@@ -146,7 +157,6 @@ def inspect_package(package, root):
     files = {
         "usr/lib/recallweave/recallweave/policy/AGENTS.md": root / "recallweave/policy/AGENTS.md",
         "usr/bin/recallweave": root / "packaging/recallweave",
-        "usr/libexec/recallweave/gemini": root / "packaging/recallweave-gemini",
         "usr/share/applications/recallweave.desktop": root / "packaging/recallweave.desktop",
         "usr/share/doc/recallweave/copyright": root / "LICENSE",
         "usr/share/doc/recallweave/README.md": root / "README.md",
@@ -167,7 +177,7 @@ def inspect_package(package, root):
                     require(name in directories and member.mode == 0o755, "Unexpected package directory")
                     continue
                 require(name not in seen and name in expected and member.isfile(), "Unexpected package file")
-                require(member.mode == (0o755 if name in ("usr/bin/recallweave", "usr/libexec/recallweave/gemini") else 0o644),
+                require(member.mode == (0o755 if name == "usr/bin/recallweave" else 0o644),
                         "Unexpected package file permissions")
                 require(archive.extractfile(member).read() == expected[name].read_bytes(),
                         f"Package file differs from source: {name}")

@@ -11,7 +11,7 @@ def defaults(route):
     models = providers.model_options(route)["models"][1:]
     if not models:
         raise ValueError("Model roles require a connected destination.")
-    champion = next((name for name in ("gpt-6.2-sol", "gemini-4-argon") if name in models), models[0])
+    champion = "gpt-6.2-sol" if "gpt-6.2-sol" in models else models[0]
     return {"champion": champion, "contenders": [name for name in models if name != champion],
             "use_for": OPENAI_USE if route.startswith(("OpenAI · ", providers.CODEX_PREFIX)) else GOOGLE_USE}
 

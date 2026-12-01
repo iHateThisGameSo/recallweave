@@ -8,17 +8,17 @@ Download the Debian package and SHA256SUMS from the same release. Open a termina
 
 ```sh
 sha256sum -c SHA256SUMS
-sudo apt install ./recallweave_0.2.6_all.deb
+sudo apt install ./recallweave_0.2.7_all.deb
 recallweave
 ```
 
-Alternatively, open RecallWeave from the applications menu. The package includes the GTK 3 application, desktop entry and fixed Gemini custody helper. Python 3.11+, SQLite FTS5, PyGObject and libseccomp come from the distribution. An Ollama service and a locally installed model are required for chat. The default is gemma4-e4b-8k at 127.0.0.1:11434. Settings → Connections lets you select the local model and test configured providers. Model weights and provider credentials are separate from the package.
+Alternatively, open RecallWeave from the applications menu. The package includes the GTK 3 application and desktop entry. Python 3.11+, SQLite FTS5, PyGObject and libseccomp come from the distribution. An Ollama service and a locally installed model are required for chat. The default is gemma4-e4b-8k at 127.0.0.1:11434. Settings → Connections lets you select the local model and test configured providers. Model weights and provider credentials are separate from the package. The Gemini destination uses the personal Antigravity OAuth login and Gemini 4 Hydrogen at low effort.
 
 For a disposable trial on a machine with these dependencies:
 
 ```sh
 trial=$(mktemp -d)
-dpkg-deb -x ./recallweave_0.2.6_all.deb "$trial"
+dpkg-deb -x ./recallweave_0.2.7_all.deb "$trial"
 XDG_DATA_HOME="$trial/data" "$trial/usr/bin/recallweave"
 ```
 
