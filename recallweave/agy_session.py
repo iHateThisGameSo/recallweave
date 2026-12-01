@@ -1,5 +1,6 @@
 """Text-only personal Google OAuth via Antigravity's native ACP client on Linux."""
 from contextlib import ExitStack, contextmanager
+import fcntl
 import hashlib
 import json
 import os
@@ -7,6 +8,7 @@ from pathlib import Path
 import re
 import select
 import socket
+import stat
 import subprocess
 import sysconfig
 import tempfile
@@ -14,6 +16,11 @@ import time
 
 MODEL = "gemini-4-hydrogen-low"
 FAMILY = "gemini-4-hydrogen"
+# Google CLI 1.5.21, Linux x64. The release manifest, archive and extracted
+# hash used to qualify this client are recorded in docs/antigravity-client.md.
+CLIENT_SHA256 = "e8f95b916fc56ee3f79a00c246532cd38657735b1b7ae71a84a9933fbbc09813"
+CLIENT_BYTES = 283603680
+ITEM_ATTRIBUTES = "{'service': 'gemini', 'username': 'antigravity', 'xdg:schema': 'org.freedesktop.Secret.Generic'}"
 LIMIT = 64 * 1024
 REASON = "No verified personal Antigravity OAuth session with the supported economical Gemini model."
 SERVICE = "org.freedesktop.secrets"
@@ -51,6 +58,45 @@ def _metadata(item, field):
     return result[1].decode()
 
 
+def _check_login_item(item):
+    """Require a single match from the collection, independently of the client."""
+    if not ITEM.fullmatch(item):
+        raise ValueError(REASON)
+    proc = subprocess.run(["/usr/bin/gdbus", "call", "--address", _bus_address(), "--dest", SERVICE,
+                           "--object-path", COLLECTION, "--method", "org.freedesktop.Secret.Collection.SearchItems",
+                           ITEM_ATTRIBUTES], capture_output=True, timeout=3, check=True, env={}, cwd="/")
+    if proc.stdout.strip() != f"([objectpath '{item}'],)".encode("ascii"):
+        raise ValueError(REASON)
+
+
+@contextmanager
+def _verified_client():
+    """Snapshot and seal the exact binary used for both phases of this session."""
+    raw = Path.home() / ".local/libexec/agy/agy-raw"
+    source_fd = os.open(raw, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    with os.fdopen(source_fd, "rb") as source:
+        info = os.fstat(source_fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size != CLIENT_BYTES:
+            raise ValueError(REASON)
+        snapshot_fd = os.memfd_create("recallweave-agy", os.MFD_ALLOW_SEALING | os.MFD_CLOEXEC)
+        with os.fdopen(snapshot_fd, "w+b") as snapshot:
+            digest = hashlib.sha256()
+            remaining = CLIENT_BYTES
+            while remaining:
+                chunk = source.read(min(1024 * 1024, remaining))
+                if not chunk:
+                    raise ValueError(REASON)
+                digest.update(chunk)
+                snapshot.write(chunk)
+                remaining -= len(chunk)
+            if source.read(1) or digest.hexdigest() != CLIENT_SHA256:
+                raise ValueError(REASON)
+            snapshot.flush()
+            seals = fcntl.F_SEAL_WRITE | fcntl.F_SEAL_GROW | fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_SEAL
+            fcntl.fcntl(snapshot_fd, fcntl.F_ADD_SEALS, seals)
+            yield snapshot_fd
+
+
 def _account(item):
     if _metadata(item, "Locked") != "false":
         raise ValueError(REASON)
@@ -72,8 +118,7 @@ def _proxy(folder, item=None):
                f"org.freedesktop.Secret.Collection.SearchItems@{COLLECTION}",
                f"org.freedesktop.DBus.Properties.Get@{ROOT}", f"org.freedesktop.Secret.Session.Close@{ROOT}/session/*"]
     if item is not None:
-        if not ITEM.fullmatch(item):
-            raise ValueError(REASON)
+        _check_login_item(item)
         methods.append("org.freedesktop.Secret.Item.GetSecret@" + item)
     # No Prompt, writes, bulk GetSecrets or unrestricted Item.GetSecret.
     # The proxy signals readiness on this socket and exits on EOF, including
@@ -111,14 +156,11 @@ def _requested_item(log):
     return item
 
 
-def _command(folder, bus, *, probe=False):
-    raw = Path.home() / ".local/libexec/agy/agy-raw"
+def _command(folder, bus, client_fd, *, probe=False):
     scope = Path.home() / ".config/antigravity/credential-user-scope"
-    if not scope.is_file() or scope.is_symlink() or not raw.is_file() or raw.is_symlink():
+    if not scope.is_file() or scope.is_symlink():
         raise ValueError(REASON)
-    with raw.open("rb") as f:
-        if f.read(4) != b"\x7fELF":
-            raise ValueError(REASON)
+    os.lseek(client_fd, 0, os.SEEK_SET)
     settings = folder / "settings.json"
     settings.write_text(json.dumps({"auth": {"type": "oauth-personal"}, "useG1Credits": False,
                                     "toolPermission": "strict", "allowNonWorkspaceAccess": False,
@@ -127,7 +169,7 @@ def _command(folder, bus, *, probe=False):
             "--clearenv", "--setenv", "HOME", "/home/chat", "--setenv", "PATH", "/empty",
             "--setenv", "DBUS_SESSION_BUS_ADDRESS", "unix:path=/auth-bus",
             "--tmpfs", "/tmp", "--dev", "/dev", "--dir", "/work", "--dir", "/empty",
-            "--ro-bind", str(raw), "/bin/agy", "--ro-bind", str(bus), "/auth-bus",
+            "--perms", "0555", "--ro-bind-data", str(client_fd), "/bin/agy", "--ro-bind", str(bus), "/auth-bus",
             "--ro-bind", str(scope), "/home/chat/.config/antigravity/credential-user-scope",
             "--ro-bind", str(settings), "/home/chat/.gemini/antigravity-cli/settings.json"]
     # Only the native, dynamically linked client and its loader. No shell,
@@ -148,8 +190,8 @@ def _command(folder, bus, *, probe=False):
 
 
 class _RPC:
-    def __init__(self, args):
-        self.proc = subprocess.Popen(args, env={}, cwd="/", stdin=subprocess.PIPE,
+    def __init__(self, args, client_fd):
+        self.proc = subprocess.Popen(args, pass_fds=(client_fd,), env={}, cwd="/", stdin=subprocess.PIPE,
                                      stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0)
         self.buffer = bytearray()
         self.seq = 0
@@ -224,20 +266,22 @@ def _check_model(options):
         raise ValueError("Antigravity did not confirm the economical model and low effort.")
 
 
-def _discover(folder):
+def _discover(folder, client_fd):
     with _proxy(folder) as (bus, log):
         # No host network and no permission to retrieve any secret.
-        subprocess.run(_command(folder, bus, probe=True), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+        subprocess.run(_command(folder, bus, client_fd, probe=True), pass_fds=(client_fd,),
+                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                        stderr=subprocess.DEVNULL, env={}, cwd="/", timeout=6)
         item = _requested_item(log)
+    _check_login_item(item)
     return item, _account(item)
 
 
 def local_identity():
     """Discover only the local login item. Opening the app must not contact Google."""
     try:
-        with tempfile.TemporaryDirectory(prefix="recallweave-agy-") as tmp:
-            return _discover(Path(tmp))[1]
+        with tempfile.TemporaryDirectory(prefix="recallweave-agy-") as tmp, _verified_client() as client_fd:
+            return _discover(Path(tmp), client_fd)[1]
     except (OSError, ValueError, subprocess.SubprocessError):
         return None
 
@@ -246,11 +290,12 @@ def local_identity():
 def _session(expected=None):
     with tempfile.TemporaryDirectory(prefix="recallweave-agy-") as tmp, ExitStack() as stack:
         folder = Path(tmp)
-        item, account = _discover(folder)
+        client_fd = stack.enter_context(_verified_client())
+        item, account = _discover(folder, client_fd)
         if expected is not None and account != expected:
             raise ValueError("The active Antigravity login changed. Select its destination again.")
         with _proxy(folder, item) as (bus, log):
-            rpc = _RPC(_command(folder, bus))
+            rpc = _RPC(_command(folder, bus, client_fd), client_fd)
             stack.callback(rpc.close)
             rpc.call("initialize", {"protocolVersion": 1, "clientCapabilities":
                      {"fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False}})

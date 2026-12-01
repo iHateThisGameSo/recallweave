@@ -215,7 +215,10 @@ def prepare(mode, route, question, memories, *, allowed_routes=(), private_memor
             entry = {k: project(row[k]) for k in keys}
             if field == "history":
                 entry["question"] = entry["question"][:900]
-                entry["answer"] = entry["answer"][:1800]
+                if row.get("revision"):
+                    entry.update(kind="draft_for_revision", turn=row["turn"])
+                else:
+                    entry["answer"] = entry["answer"][:1800]
                 snippets = []
                 for doc in row.get("attachments", [])[:3]:
                     if not isinstance(doc, dict) or not all(isinstance(doc.get(k), str) for k in ("name", "text")):

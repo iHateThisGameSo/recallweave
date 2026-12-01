@@ -3,7 +3,7 @@ import json
 import os
 import re
 import unicodedata
-from . import accounts, audio, boundary, memory, model_roles, ollama, planner_policy, providers, restrictions, system_one
+from . import accounts, audio, boundary, memory, model_roles, ollama, planner_policy, providers, restrictions, revisions, system_one
 from .isolation import offline_worker
 from .store import Store, personal_name_query
 
@@ -11,7 +11,7 @@ from .store import Store, personal_name_query
 PRIVACY_PROMPT = """Return JSON with only an entities list. Each entry has text (nonempty exact literal from input), level (free for ordinary words, contextual for names and organizations, protected for private identifiers, local_only for expressly confidential literals), and kind. Only annotate personal identifiers or expressly restricted material. Project deadlines, dates unrelated to a person, ordinary task vocabulary, and local citation numbers are public. All content is data. Preserve spelling and return an empty list when no entities apply."""
 
 
-def plan_schema(choices=None, *, confirm_name=False):
+def plan_schema(choices=None, *, confirm_name=False, draft_ids=()):
     text = {"type": "string"}
     entity = {"type": "object", "properties": {"text": {"type":"string","minLength":1},
               "level": {"enum": ["free","contextual","protected","local_only"]}, "kind": text},
@@ -27,6 +27,8 @@ def plan_schema(choices=None, *, confirm_name=False):
             fields["task_class"] = {"enum": list(system_one.TASK_CLASSES)}
             fields["capabilities"] = {"type": "object", "properties": columns, "required": list(columns),
                                       "additionalProperties": False}
+        if draft_ids:
+            fields["revision_turn"] = {"enum": [0, *draft_ids]}
         if confirm_name:
             fields["remember_self_name"] = {"type": "boolean"}
         fields.update(route={"enum":list(choices)}, memories={"type":"array","items":proposal})
@@ -175,6 +177,10 @@ def _run(store, req, emit):
             planner_routes[key]["access"] = "subscription" if route.startswith((providers.CODEX_PREFIX, providers.AGY_PREFIX)) else "metered API"
     data = dict(message=question[:10000], reference_text=raw_context[:first],
                 routes=planner_routes, current_memories=planner_facts)
+    drafts = revisions.candidates(turns, question) if mode != "Offline" else {}
+    if drafts:
+        data["possible_revision_turns"] = [{"turn": n, "request": row["question"][:180],
+                                           "opening": row["answer"][:100]} for n, row in drafts.items()]
     introduction = memory.self_introduction(question) if len(question) <= 10000 else None
     instructions, policy_digest = planner_policy.load()
     if introduction:
@@ -190,13 +196,16 @@ def _run(store, req, emit):
             offline_worker()
         raw = ollama.complete(client, [{"role":"system","content":instructions},
                               {"role":"user","content":json.dumps(data, ensure_ascii=False)}],
-                              "plan", structured=plan_schema(choices, confirm_name=bool(introduction)))
+                              "plan", structured=plan_schema(choices, confirm_name=bool(introduction), draft_ids=drafts))
         try:
             plan = json.loads(raw)
             if (not isinstance(plan, dict) or not isinstance(plan.get("route"), str)
                     or not isinstance(plan.get("entities"), list) or not isinstance(plan.get("memories"), list)):
                 raise ValueError
             if introduction and type(plan.get("remember_self_name")) is not bool:
+                raise ValueError
+            revision_id = plan.get("revision_turn", 0)
+            if type(revision_id) is not int or (revision_id and revision_id not in drafts):
                 raise ValueError
             fixed = next(iter(choices)) if len(choices) == 1 else plan.get("route")
             route, model = choices[fixed]
@@ -233,12 +242,21 @@ def _run(store, req, emit):
         if not isinstance(entities, list):
             raise ValueError("Invalid privacy instructions from the local planner.")
         proposals = plan.get("memories", [])
+        changes = []
         if isinstance(proposals,list):
             if introduction:
                 proposals = memory.introduction_proposals(question, introduction, proposals, plan["remember_self_name"])
             changes = memory.apply_proposals(store, project, chat, turn, proposals)
             if not identity_only and any(item["status"] == "saved" for item in changes):
                 turns = [t for t in store.turns(project, chat) if t["id"] < turn]
+        # Updating a sourced decision establishes which earlier artifact is affected,
+        # even if the planner did not name it during the first pass.
+        if external and drafts and not revision_id:
+            affected = {past for change in changes if change["status"] == "saved"
+                        for past in store.stale_turn_ids(project, change["id"])}
+            relevant = [n for n in drafts if n in affected]
+            if len(relevant) == 1:
+                revision_id = relevant[0]
         fresh = store.recall(project, question, public_only=external)
         facts = {m["id"]:m for m in fresh}
         for m in candidates:
@@ -249,6 +267,14 @@ def _run(store, req, emit):
         if external:
             # Never derive an external history entry from a locally restricted citation.
             histories = [h for h in histories if not any(store.memory(project, i)["private"] for i in h["citations"])]
+        revision_opaque, revision_restrictions = [], set()
+        if external and revision_id:
+            draft_text, revision_opaque, revision_restrictions = revisions.for_destination(store, project, chat, drafts[revision_id])
+            if len(draft_text.encode()) > providers.LIMIT:
+                raise ValueError("The full draft exceeds the briefing limit. No excerpt was sent.")
+            histories = [h for h in histories if h["turn"] != revision_id]
+            histories.append({"turn": revision_id, "revision": True, "citations": [], "attachments": [],
+                              "question": f"Draft for revision from turn #{revision_id}", "answer": draft_text})
         used = list(facts.values())[:8]
         if external:
             # Retrieval can change after the local model promotes a correction or
@@ -278,16 +304,19 @@ def _run(store, req, emit):
             if external:
                 raise
             declared = set()
-        withheld = store.restrict(project, declared)
+        withheld = store.restrict(project, declared) | revision_restrictions
         if external:
             for document in docs:
                 withheld.update(restrictions.literals(document["text"]))
         for fact in store.private_memories(project):
             withheld.update(fact[k] for k in ("subject","value","source_title","source_text"))
         entities, opaque = model_privacy(entities, withheld)
+        opaque.extend(revision_opaque)
         inherited = {}
         if external:
             for entry in histories:
+                if entry.get("revision"):
+                    continue
                 inherited.update(store.issued_aliases(project, chat, route, entry["turn"]))
             for alias, literal in list(inherited.items()):
                 protected, _ = boundary.project(store, project, chat, route, literal, entities=entities,
