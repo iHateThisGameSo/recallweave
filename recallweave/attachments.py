@@ -134,6 +134,32 @@ def _pdf(data):
     return text
 
 
+def _check_recording_archive(fd, info):
+    archive = (Path.home() / "docs/gravacoes").resolve()
+    opened = Path(os.readlink(f"/proc/self/fd/{fd}"))
+    forbidden = "Files from the private recordings archive must stay in that archive."
+    if opened.is_relative_to(archive):
+        raise ValueError(forbidden)
+    if info.st_nlink <= 1 or not archive.is_dir():
+        return
+
+    # An external hard link resolves to its own name. Match inode and device
+    # against archive entries without opening or reading any archived document.
+    def on_error(error):
+        raise error
+    try:
+        for parent, _, names in os.walk(archive, onerror=on_error):
+            for name in names:
+                try:
+                    entry = os.stat(os.path.join(parent, name), follow_symlinks=False)
+                except FileNotFoundError:
+                    continue
+                if os.path.samestat(info, entry):
+                    raise ValueError(forbidden)
+    except OSError as exc:
+        raise ValueError("Could not verify the origin of this linked attachment.") from exc
+
+
 def read_attachment(path):
     """Return a basename and bounded UTF-8 text for a regular local file."""
     path = Path(path)
@@ -146,11 +172,7 @@ def read_attachment(path):
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode):
             raise ValueError("Choose a regular local document.")
-        opened = Path(os.readlink(f"/proc/self/fd/{fd}"))
-        if opened.is_relative_to((Path.home() / "docs/gravacoes").resolve()):
-            raise ValueError("Files from the private recordings archive must stay in that archive.")
-        if is_audio and info.st_nlink != 1:
-            raise ValueError("Choose an audio file with a single filesystem link.")
+        _check_recording_archive(fd, info)
         if info.st_size > limit:
             if is_audio:
                 raise ValueError("Audio files must be at most 24 MiB.")

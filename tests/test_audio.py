@@ -51,6 +51,21 @@ class AudioTests(unittest.TestCase):
                     attachments.read_attachment(path)
             transcribe.assert_not_called()
 
+    def test_external_hard_link_to_archived_transcript_is_refused(self):
+        archive = self.folder / "docs/gravacoes"
+        archive.mkdir(parents=True)
+        transcript = archive / "session.txt"
+        transcript.write_text("Private synthetic transcript.")
+        alias = self.folder / "notes.md"
+        os.link(transcript, alias)
+        with self.assertRaisesRegex(ValueError, "private recordings archive"):
+            attachments.read_attachment(alias)
+        owned = self.folder / "separate.txt"
+        owned.write_text("Public note.")
+        second = self.folder / "second.txt"
+        os.link(owned, second)
+        self.assertEqual(attachments.read_attachment(second)["text"], "Public note.")
+
     def test_no_cached_weights_fails_without_network_process_or_replacement(self):
         with patch.object(subprocess, "run") as execute, self.assertRaisesRegex(ValueError, "UTF-8 transcript"):
             audio.transcribe(b"audio", ".mp3", attachments.TEXT_LIMIT)
