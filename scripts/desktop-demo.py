@@ -192,7 +192,18 @@ class Session:
             raise RuntimeError(f"Chat row has no visible bounds: {title}")
         x = bounds.x + bounds.width // 2
         y = bounds.y + bounds.height // 2
-        if not Atspi.generate_mouse_event(x, y, "b1c"):
+        if Gdk.Display.get_default().__gtype__.name == "GdkX11Display":
+            from Xlib import X, display
+            from Xlib.ext import xtest
+            connection = display.Display()
+            try:
+                xtest.fake_input(connection, X.MotionNotify, x=x, y=y)
+                xtest.fake_input(connection, X.ButtonPress, 1)
+                xtest.fake_input(connection, X.ButtonRelease, 1)
+                connection.sync()
+            finally:
+                connection.close()
+        elif not (Atspi.generate_mouse_event(x, y, "abs") and Atspi.generate_mouse_event(x, y, "b1c")):
             raise RuntimeError(f"Could not click chat {title}")
 
     def close(self):
