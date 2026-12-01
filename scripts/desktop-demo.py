@@ -128,7 +128,7 @@ class Session:
                 pid = x.intern_atom("_NET_WM_PID")
                 for window in x.screen().root.query_tree().children:
                     owner = window.get_full_property(pid, X.AnyPropertyType)
-                    if owner and owner.value[0] == self.process.pid and window.get_wm_name() == "Attach documents":
+                    if owner and owner.value[0] == self.process.pid and window.get_wm_name() == chooser.get_name():
                         window.set_input_focus(X.RevertToParent, X.CurrentTime)
                         for key, kind in (("Control_L", X.KeyPress), ("l", X.KeyPress),
                                           ("l", X.KeyRelease), ("Control_L", X.KeyRelease)):
@@ -186,8 +186,25 @@ class Session:
         node = self.find("label", title, sidebar)
         while node.get_role_name() != "list item":
             node = node.get_parent()
-        if not sidebar.select_child(node.get_index_in_parent()):
-            raise RuntimeError(f"Could not open chat {title}")
+        # Exercise the same native button-release path as a user's click.
+        bounds = node.get_extents(Atspi.CoordType.SCREEN)
+        if bounds.width <= 0 or bounds.height <= 0:
+            raise RuntimeError(f"Chat row has no visible bounds: {title}")
+        x = bounds.x + bounds.width // 2
+        y = bounds.y + bounds.height // 2
+        if Gdk.Display.get_default().__gtype__.name == "GdkX11Display":
+            from Xlib import X, display
+            from Xlib.ext import xtest
+            connection = display.Display()
+            try:
+                xtest.fake_input(connection, X.MotionNotify, x=x, y=y)
+                xtest.fake_input(connection, X.ButtonPress, 1)
+                xtest.fake_input(connection, X.ButtonRelease, 1)
+                connection.sync()
+            finally:
+                connection.close()
+        elif not (Atspi.generate_mouse_event(x, y, "abs") and Atspi.generate_mouse_event(x, y, "b1c")):
+            raise RuntimeError(f"Could not click chat {title}")
 
     def close(self):
         frame = self.find("frame", "RecallWeave")
