@@ -26,11 +26,11 @@ class AudioTests(unittest.TestCase):
 
     def test_oversized_or_nonregular_input_is_rejected_before_starting_whisper(self):
         path = self.folder / "large.wav"
-        with path.open("wb") as stream:
-            stream.truncate(audio.BYTE_LIMIT + 1)
+        self.assertEqual(audio.BYTE_LIMIT, 24 * 1024 * 1024)
+        path.write_bytes(b"123456789")
         fifo = self.folder / "pipe.ogg"
         os.mkfifo(fifo)
-        with patch.object(audio, "transcribe") as transcribe:
+        with patch.object(audio, "BYTE_LIMIT", 8), patch.object(audio, "transcribe") as transcribe:
             for target, error in ((path, "24 MiB"), (fifo, "regular")):
                 with self.assertRaisesRegex(ValueError, error):
                     attachments.read_attachment(target)
