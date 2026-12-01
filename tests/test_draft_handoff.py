@@ -25,12 +25,19 @@ class DraftHandoffTests(unittest.TestCase):
         address = "staff@example.org"
         db, p, chat = self.store, self.project, self.chat
         old = db.alias_for(p, chat, self.source, "email", address)
-        t = db.begin(p, "Write a staff notice.", self.source, "Assisted", "{}", [], chat_id=chat)
+        initial = "Write a staff notice for staff@example.org."
+        t = db.begin(p, initial, "Ollama", "Assisted", "{}", [], chat_id=chat)
         original = "Harbor. " * 500 + old + " Coralie FINAL-PARAGRAPH"
-        db.bind_plan(t, p, chat, {"route": self.source, "aliases": [old], "memory_ids": [],
-                                "context": json.dumps({"task": "Write to " + old, "attachments": [
-                                    {"name": "note", "text": "Never share Coralie."}]})})
-        db.finish(t, original.replace(old, address), original)
+        request = dict(project=p, chat=chat, turn=t, question=initial, mode="Assisted",
+                       attachments=[{"name": "note.txt", "text": "Never share Coralie."}],
+                       selected=self.source, model="Auto", effort="Auto", allowed=[], protect_contextual=[])
+        with patch.object(orchestrator.ollama, "verify_local_model"), patch.object(orchestrator.ollama, "connection"), \
+             patch.object(orchestrator.ollama, "complete", return_value='{"route":"manual","entities":[],"memories":[]}'), \
+             patch.object(providers, "run", return_value=original) as source:
+            stored = orchestrator._run(db, request, Mock())
+        self.assertNotIn("Coralie", source.call_args.args[2])
+        self.assertIn("Never share [private]", source.call_args.args[2])
+        db.finish(t, stored["answer"], stored["public_answer"])
         question = "Revise the full notice, including the final paragraph."
         current = db.begin(p, question, "Ollama", "Assisted", "{}", [], chat_id=chat)
         request = dict(project=p, chat=chat, turn=current, question=question, mode="Assisted", attachments=[],

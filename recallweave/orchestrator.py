@@ -304,10 +304,12 @@ def _run(store, req, emit):
             if external:
                 raise
             declared = set()
-        withheld = store.restrict(project, declared) | revision_restrictions
+        document_restrictions = set(revision_restrictions)
+        withheld = store.restrict(project, declared)
         if external:
             for document in docs:
-                withheld.update(restrictions.literals(document["text"]))
+                document_restrictions.update(restrictions.literals(document["text"]))
+            withheld.update(document_restrictions)
         for fact in store.private_memories(project):
             withheld.update(fact[k] for k in ("subject","value","source_title","source_text"))
         entities, opaque = model_privacy(entities, withheld)
@@ -365,7 +367,7 @@ def _run(store, req, emit):
         emitted = {key:value for key,value in emitted.items() if key in packet["context"]}
         packet["aliases"] = list(emitted)
         packet.update(selection)
-        saved = dict(packet, model=effective_model,
+        saved = dict(packet, model=effective_model, draft_restrictions=sorted(document_restrictions),
                      planner_trace=f"{routing} · policy {policy_digest[:12]}")
         store.bind_plan(turn,project,chat,saved)
         emit({"ready":True})

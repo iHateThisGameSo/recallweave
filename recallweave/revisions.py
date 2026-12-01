@@ -25,8 +25,14 @@ def for_destination(store, project, chat, row):
         raise ValueError("This draft used private project memory and cannot be transferred in full.")
     source = json.loads(row["context"])
     banned = restrictions.literals(row["question"])
-    for doc in source.get("attachments", []):
-        banned.update(restrictions.literals(doc["text"]))
+    saved = store.draft_restrictions(project, chat, row["id"])
+    if saved:
+        banned.update(saved)
+    else:
+        # Older projected packets may contain an irreversible mask instead of
+        # the original directive. Ambiguous legacy restrictions stop the transfer.
+        for doc in source.get("attachments", []):
+            banned.update(restrictions.literals(doc["text"]))
     if row["public_answer"] is None:
         from .providers import LOCAL
         if row["route"] != LOCAL:

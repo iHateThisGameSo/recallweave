@@ -60,6 +60,10 @@ CREATE TABLE IF NOT EXISTS restricted_literals (
     project_id INTEGER NOT NULL REFERENCES projects(id), literal TEXT NOT NULL,
     PRIMARY KEY(project_id, literal)
 );
+CREATE TABLE IF NOT EXISTS draft_restrictions (
+    turn_id INTEGER NOT NULL REFERENCES turns(id), literal TEXT NOT NULL,
+    PRIMARY KEY(turn_id, literal)
+);
 CREATE TABLE IF NOT EXISTS turn_aliases (
     turn_id INTEGER NOT NULL REFERENCES turns(id),
     alias TEXT NOT NULL REFERENCES aliases(alias),
@@ -241,6 +245,12 @@ class Store:
             db.executemany("INSERT OR IGNORE INTO restricted_literals(project_id,literal) VALUES (?,?)",
                            [(project_id, literal) for literal in literals])
             return {r[0] for r in db.execute("SELECT literal FROM restricted_literals WHERE project_id=?", (project_id,))}
+
+    def draft_restrictions(self, project_id, chat_id, turn_id):
+        with self._lock:
+            return {r[0] for r in self._db.execute("""
+                SELECT d.literal FROM draft_restrictions d JOIN turns t ON t.id=d.turn_id
+                WHERE t.project_id=? AND t.chat_id=? AND t.id=?""", (project_id, chat_id, turn_id))}
 
     def issued_aliases(self, project_id, chat_id, destination, turn_id):
         with self._lock:
@@ -437,7 +447,8 @@ class Store:
         if effort is not None:
             effort = _required(effort, "Effort")
         trace = packet.get("planner_trace")
-        ensure_persistable(packet["context"], trace)
+        private_literals = set(packet.get("draft_restrictions", ()))
+        ensure_persistable(packet["context"], trace, list(private_literals))
         context = json.dumps(packet["context"], ensure_ascii=False, sort_keys=True, allow_nan=False)
         versions = list(dict.fromkeys(packet["memory_ids"]))
         with self._write() as db:
@@ -452,12 +463,15 @@ class Store:
             if turn["plan_bound"]:
                 previous = [r[0] for r in db.execute(
                     "SELECT version_id FROM turn_versions WHERE turn_id=? ORDER BY position", (turn_id,))]
-                if (previous != versions or (turn["route"], turn["model"], turn["effort"], turn["context"], turn["planner_trace"])
+                bound_literals = {r[0] for r in db.execute("SELECT literal FROM draft_restrictions WHERE turn_id=?", (turn_id,))}
+                if (bound_literals != private_literals or previous != versions or (turn["route"], turn["model"], turn["effort"], turn["context"], turn["planner_trace"])
                         != (route, model, effort, context, trace)):
                     raise ValueError("This turn already has a different dispatch plan.")
                 return
             db.execute("UPDATE turns SET route=?,model=?,effort=?,context=?,planner_trace=?,plan_bound=1 WHERE id=?",
                        (route, model, effort, context, trace, turn_id))
+            db.executemany("INSERT INTO draft_restrictions(turn_id,literal) VALUES (?,?)",
+                           [(turn_id, literal) for literal in private_literals])
             for alias in packet.get("aliases", ()):
                 scope = db.execute("SELECT 1 FROM aliases WHERE alias=? AND project_id=? AND chat_id=? AND destination=?",
                                    (alias, project_id, chat_id, route)).fetchone()
